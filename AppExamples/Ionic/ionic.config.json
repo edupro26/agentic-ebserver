@@ -1,7 +1,0 @@
-{
-  "name": "Ionic",
-  "integrations": {
-    "capacitor": {}
-  },
-  "type": "angular"
-}

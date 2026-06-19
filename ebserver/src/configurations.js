@@ -4,7 +4,7 @@ const configurations = {}
 
 function plainConfigs(config) {
     const plainConfig = {}
-    for (key of config["program-types"]) {
+    for (const key of config["program-types"]) {
         let value = config[key]
         let plainList = []
         for (let index = 0; index < value.experiments.length; index++) {
@@ -20,10 +20,13 @@ function plainConfigs(config) {
     return plainConfig
 }
 
+const path = require('path');
+
 function loadConfigs(){
-    const configurations = fs.readdirSync("configurationsFolder")
-    configurations.forEach((configuration) => {
-        const raw = fs.readFileSync("configurationsFolder/" + configuration)
+    const folderPath = path.join(__dirname, "configurationsFolder");
+    const configFiles = fs.readdirSync(folderPath);
+    configFiles.forEach((configuration) => {
+        const raw = fs.readFileSync(path.join(folderPath, configuration));
         const config = JSON.parse(raw)
         addConfig(config, configuration.substring(0, configuration.length-5))
     })

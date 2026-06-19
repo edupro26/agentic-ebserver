@@ -1,80 +1,53 @@
-# Ebserver requirements and setup
+# UserEnergy Project
 
-This document will present the steps necessary to setup Ebserver and run it on Individual Executions mode and UI Executions mode.
-The information setup for all four app examples will be presented below.
+UserEnergy is a comprehensive framework designed to automate instrumented UI tests across Android applications and profile their energy consumption and system resource usage dynamically.
 
-### requires: adb, node.js, and express
+## Project Structure
 
-___
-UI Executions mode
-======
-Uses test suites (such as Espresso and UI Automator) to execute the experiments
+The project is split into two primary components:
 
-### 1 Connecting Device
-    adb tcpip 5555
-### 2 Run ebserver 
-    node ebserver -ui
-- It will automatically find the ip and connect the development machine to the mobile device
+### 1. [UserEnergy Android App](./UserEnergy/)
+This is the Android side of the project. It contains the instrumented UI tests for various applications (e.g., YouTube, WhatsApp, Instagram, Flashlight, etc.).
+- Written in Java/Kotlin.
+- Uses Android's UI Automator and Espresso for UI testing.
+- The tests are designed to execute specific features within target apps to measure their energy footprint.
 
+### 2. [Ebserver (Execution & Battery Server)](./ebserver/)
+This is the Node.js orchestration server that controls the execution of the Android tests over ADB.
+- **Orchestration:** Parses `config.json` parameters to execute a matrix of experiments automatically.
+- **Data Collection:** Pulls `batterystats`, `meminfo`, and `procstats` via `dumpsys` after every run and organizes them neatly.
+- **Battery Management:** Capable of managing device charging dynamically (optionally using a Meross smart plug) to ensure tests run consistently unplugged while preventing devices from dying.
 
-      Ebserver listening on port 3000!
-      Device not connected via Wi-fi. Connecting to 192.168.1.240. Remove the USB cable and run ebserver again.
-- Close ebserver
-- Remove the usb cable
+### 3. Experiment Results
+When tests are executed by `ebserver`, the output logs are placed in the `experiment-results` folder at the root. The logs are organized recursively based on the testing framework, device, app, and exact testing parameters (e.g., `brightness`, `airplane_mode`, `refresh_rate`).
 
-### 3 Starting Ebserver
-- All configuration is done via json. You may find the json file at
-    
+## Getting Started
 
-      \ebserver\src\configUI\config.json
-    
-- Change the values on the json configuration file to the desired experiment
-- Run ebserver again (make sure to use the ```-ui``` tag)
+### Prerequisites
+- Node.js (v14+)
+- Android SDK (ADB must be in your `PATH`)
+- A connected Android device (USB or Wi-Fi) with Developer Options and USB Debugging enabled.
 
+### Quick Start
 
-      node ebserver -ui
+1. **Install Server Dependencies:**
+   ```bash
+   cd ebserver
+   npm install
+   ```
 
-  
+2. **Configure your experiments:**
+   Check out the [Configuration Guide](CONFIGURATION_GUIDE.md) to learn how to set up `config.json` to define your test suite and parameters.
 
-___
-Individual Executions mode
-======
-Uses instrumentation to execute the tests
+3. **Run the Orchestrator:**
+   From the `ebserver` folder, run:
+   ```bash
+   # Run the UI test queue, and optionally install the Android APKs automatically via gradle (-i)
+   node src/ebserver.js -ui -i
+   ```
+   *Note: If you do not have a Meross smart plug configured, you can bypass it using the `--no-meross` flag.*
 
+## Documentation
 
-## 1 Configuring Applications
-    Find the development machine ip address.
-
-### 1.1 Kotlin example
-    on network/Repository.kt change the variable 'ip' to the ebserver ip
-    on res/xml/network_security_config.xml include ebserver ip
-
-### 1.2 Flutter example
-    on lib/main.dart change 'BASE_URL' to the ebserver ip
-
-### 1.3 Ionic example
-    on src/app/services/remote/http.service.ts change 'basePath' to the ebserver ip
-    on android/app/src/main/res/xml/network_security_config.xml include ebserver ip
-
-### 1.4 React Native example
-    on App.js change 'localhostip' to the ebserver ip
-    android/app/src/main/res/xml/network_security_config.xml include ebserver ip
-
-## 3 Connecting Device
-    enable usb debugging on the device
-    connect the device to the development machine via usb cable
-    the following commands should be done in the terminal:
-      adb tcpip 5555
-      adb shell ip addr show wlan0 -> to find the ip address of the mobile device
-      adb connect MOBILE_IP_ADDRESS
-    unconnect the usb cable.
-
-## 4 Starting Ebserver
-    in the terminal, go to ebserver/src and type 'node ebserver.js'
-    on the device, start the application
-
-## 5 Advanced Configuring Ebserver
-    go to ebserver/src/configurationsFolder and open default.json
-    change the default.json to better reflect the experiment being executed
-    go back to the application source code and update it
-
+- [Ebserver README](./ebserver/README.md) - Deep dive into the Node.js server.
+- [Configuration Guide](CONFIGURATION_GUIDE.md) - Details on how to structure `config.json` for custom testing matrices.
