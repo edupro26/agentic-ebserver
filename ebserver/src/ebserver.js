@@ -5,6 +5,7 @@ const { execSync } = require("child_process");
 const path = require("path");
 const session = require("./session");
 const adb = require("./adbCommands");
+const ios = require("./iosCommands");
 const ui = require("./UIModule");
 
 const app = express();
@@ -146,13 +147,21 @@ async function readInput() {
 
     if (isIOS) {
       console.log(">> Running iOS UI Queue Mode");
-      // Find device id from --device flag
+      // --device <UDID> still overrides, but by default we auto-detect the connected device.
       const deviceIdx = process.argv.indexOf("--device");
       if (deviceIdx !== -1 && process.argv.length > deviceIdx + 1) {
         devices = [process.argv[deviceIdx + 1]];
       } else {
-        console.error("❌ ERROR: You must provide a device UDID using --device <UDID> when running in --ios mode.");
-        process.exit(1);
+        console.log(">> No --device given, auto-detecting connected iOS device...");
+        devices = await ios.getConnectedDevices();
+        if (devices.length === 0) {
+          console.error("❌ ERROR: No paired, connected iOS device found. Connect and pair one, or specify --device <UDID>.");
+          process.exit(1);
+        }
+        if (devices.length > 1) {
+          console.log(`>> Multiple iOS devices found (${devices.join(", ")}); using the first one. Pass --device <UDID> to pick a specific one.`);
+          devices = [devices[0]];
+        }
       }
     } else {
       await adb.bootstrapWifiConnections();

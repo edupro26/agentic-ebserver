@@ -8,7 +8,7 @@ class TelegramUITest: BaseWriteTest {
     func testSendMessage() throws {
         let messageSizeString = ProcessInfo.processInfo.environment["MESSAGE_SIZE"] ?? "SHORT"
         
-        guard let messageType = TextMessage(rawValue: messageSizeString.lowercased()) else {
+        guard let messageType = TextMessage(sizeName: messageSizeString) else {
             XCTFail("Invalid message size provided: \(messageSizeString)")
             return
         }
@@ -30,14 +30,12 @@ class TelegramUITest: BaseWriteTest {
         if !messageField.exists {
             let altMessageField = app.textFields.firstMatch
             if altMessageField.exists {
-                altMessageField.tap()
-                altMessageField.typeText(messageType.rawValue)
+                typeTextSlowly(messageType.rawValue, into: altMessageField)
             } else {
                 XCTFail("Could not find message input field.")
             }
         } else {
-            messageField.tap()
-            messageField.typeText(messageType.rawValue)
+            typeTextSlowly(messageType.rawValue, into: messageField)
         }
         
         // Find the send button.

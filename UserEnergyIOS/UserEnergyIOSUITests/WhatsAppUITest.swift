@@ -9,7 +9,7 @@ class WhatsAppUITest: BaseWriteTest {
         // Retrieve message size from environment (e.g. from xcodebuild arguments)
         let messageSizeString = ProcessInfo.processInfo.environment["MESSAGE_SIZE"] ?? "SHORT"
         
-        guard let messageType = TextMessage(rawValue: messageSizeString.lowercased()) else {
+        guard let messageType = TextMessage(sizeName: messageSizeString) else {
             XCTFail("Invalid message size provided: \(messageSizeString)")
             return
         }
@@ -20,15 +20,34 @@ class WhatsAppUITest: BaseWriteTest {
         // Wait for app to settle
         Thread.sleep(forTimeInterval: automationDelay)
         
-        // Find the first chat cell.
-        // WhatsApp typically uses "Chats" list. We can look for the first Cell.
-        let firstChat = app.cells.firstMatch
-        XCTAssertTrue(firstChat.waitForExistence(timeout: 5.0), "Could not find the first chat.")
+        // DEBUG: the naive `.cells.firstMatch` matched a zero-height cell (a header/
+        // separator, not an actual chat row) — dump the tree to find real chat rows.
+        print("USERENERGY_DEBUG_TREE_BEGIN")
+        print(app.debugDescription)
+        print("USERENERGY_DEBUG_TREE_END")
+
+        // Find the first chat cell with actual height (skips zero-height header/separator
+        // cells that `.cells.firstMatch` can otherwise match).
+        guard let firstChat = app.cells.allElementsBoundByIndex.first(where: { $0.frame.height > 0 }) else {
+            XCTFail("Could not find the first chat.")
+            return
+        }
         firstChat.tap()
-        
+
         // Wait for the chat to open
         Thread.sleep(forTimeInterval: 1.0)
-        
+
+        // DEBUG: verify we're in a real chat with the right contact/field before ever
+        // typing or sending anything for real.
+        let safetyCheck = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        safetyCheck.lifetime = .keepAlways
+        safetyCheck.name = "chat_opened"
+        add(safetyCheck)
+        if ProcessInfo.processInfo.environment["DRY_RUN"] == "1" {
+            app.terminate()
+            return
+        }
+
         // Find the text field. It's usually a TextView or TextField.
         // In iOS XCUITest, it might be textViews or textFields.
         let messageField = app.textViews.firstMatch
@@ -36,14 +55,13 @@ class WhatsAppUITest: BaseWriteTest {
             // Fallback to textFields
             let altMessageField = app.textFields.firstMatch
             if altMessageField.exists {
-                altMessageField.tap()
-                altMessageField.typeText(messageType.rawValue)
+                // 50ms/char, matching Android's typeMessage() pace instead of an instant paste.
+                typeTextSlowly(messageType.rawValue, into: altMessageField)
             } else {
                 XCTFail("Could not find message input field.")
             }
         } else {
-            messageField.tap()
-            messageField.typeText(messageType.rawValue)
+            typeTextSlowly(messageType.rawValue, into: messageField)
         }
         
         // Find and tap the Send button

@@ -5,4 +5,18 @@ public enum TextMessage: String {
     case medium = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed non urna vitae elit tristique tincidunt. Aliquam erat volutpat. Vivamus sit amet magna vel libero pulvinar suscipit non et velit. Suspendisse potenti"
     case short = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Integer nec odio vitae mauris hendrerit feugiat"
     case ack = "Yes"
+
+    // `TextMessage(rawValue:)` matches against the message *content* (the raw string
+    // above), not its size name — so `TextMessage(rawValue: "short")` always returns nil.
+    // Every call site wants to look up by size name (from a MESSAGE_SIZE env var), so use
+    // this instead.
+    init?(sizeName: String) {
+        switch sizeName.lowercased() {
+        case "long": self = .long
+        case "medium": self = .medium
+        case "short": self = .short
+        case "ack": self = .ack
+        default: return nil
+        }
+    }
 }

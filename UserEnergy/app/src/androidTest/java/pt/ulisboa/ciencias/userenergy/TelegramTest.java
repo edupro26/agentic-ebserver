@@ -66,7 +66,7 @@ public class TelegramTest extends BaseWriteTest {
                 sendButton.click();
             }
         }
-
+ 
         Thread.sleep(250);
 
         try {

@@ -1,0 +1,60 @@
+graph TD
+  subgraph Host_Machine ["1. Computador Host (Orquestrador)"]
+    direction TB
+    EB["ebserver (Node.js)"]:::server
+    Config["config.json / Gerador de Fila"]:::server
+    ADB["ADB Controller (adbCommands.js)"]:::server
+    MerossCtrl["Meross Controller"]:::server
+  end
+
+  subgraph Smart_Plug ["Tomada Inteligente"]
+    Plug["Meross Smart Plug"]:::external
+  end
+
+  subgraph Mobile_Device ["2. Dispositivo Android"]
+    direction TB
+    
+    subgraph UserEnergy_App ["UserEnergy App (Shell/Stub)"]
+      UI["UI (MainActivity & Fragments)"]:::app
+      Stubs["Activity Stubs (InstagramActivity, etc.)"]:::app
+      Tests["UI Automator Test Suite (androidTest)"]:::app
+    end
+
+    subgraph OS_And_HW ["Android OS & Hardware"]
+      Settings["Configurações do Android (FPS, Brilho, Modo Avião)"]:::hw
+      Profiler["Dumpsys & Perfetto (Medição de energia)"]:::hw
+      CameraFlash["Hardware do Flash (Lanterna)"]:::hw
+      Battery["Bateria do Dispositivo"]:::hw
+    end
+
+    subgraph Target_Apps ["Aplicativos sob Teste"]
+      RealApps["Apps Reais Instalados (Instagram, WhatsApp, etc.)"]:::target
+    end
+  end
+
+  %% Fluxos e Conexões
+  Config -->|Define parâmetros e fila| EB
+  EB -->|Comanda tomadas| MerossCtrl
+  EB -->|Envia comandos e coleta logs| ADB
+  MerossCtrl -->|Liga / Desliga alimentação| Plug
+  Plug -->|Carrega fisicamente| Battery
+
+  %% Fluxo ADB para o dispositivo
+  ADB -->|"1. Aplica Perfil (Util.java)"| Settings
+  ADB -->|"2. Executa Teste (am instrument)"| Tests
+  ADB -->|"4. Coleta métricas de energia"| Profiler
+  Profiler -->|"Retorna logs (.txt, .pb, .csv) ao Host"| ADB
+
+  %% Fluxo interno da Instrumentação no dispositivo
+  Tests -->|"3. Abre stub"| Stubs
+  Stubs -->|"Inicia app real via Intent"| RealApps
+  Tests -->|"Simula ações (Scroll, Likes, Cliques)"| RealApps
+  Tests -->|"Liga / Desliga Flash"| CameraFlash
+  Tests -->|"Atualiza status / configurações locais"| Settings
+
+  %% Estilos de cores
+  classDef server fill:#d4e157,stroke:#558b2f,stroke-width:2px,color:#000;
+  classDef app fill:#81c784,stroke:#2e7d32,stroke-width:2px,color:#000;
+  classDef target fill:#64b5f6,stroke:#1565c0,stroke-width:2px,color:#000;
+  classDef hw fill:#ffb74d,stroke:#ef6c00,stroke-width:2px,color:#000;
+  classDef external fill:#b0bec5,stroke:#37474f,stroke-width:2px,color:#000;
