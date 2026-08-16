@@ -2,16 +2,41 @@ const fs = require("fs");
 const util = require("util");
 const exec = util.promisify(require("child_process").exec);
 
+// Returns true when the dump landed with usable content. The shell redirect creates the
+// file even when dumpsys fails, so a bad dump otherwise leaves a valid-looking empty file.
 async function runCommand(command, targetDevice, dir, fileName) {
+  const outPath = `${dir}/${command.name}-${fileName}`;
   try {
     await exec(
       `adb ${getTarget(targetDevice)} shell dumpsys ${command.name} ${
         command.params
-      } > ${dir}/${command.name}-${fileName}`
+      } > ${outPath}`
     );
   } catch (error) {
-    console.log(`ERROR EXECUTING ` + command.name + ` ON ${targetDevice}`);
+    console.error(
+      `❌ ERROR EXECUTING ${command.name} ON ${targetDevice}: ${error.message}`
+    );
+    return false;
   }
+
+  const size = fs.existsSync(outPath) ? fs.statSync(outPath).size : 0;
+  if (size === 0) {
+    console.error(
+      `❌ ${command.name} produced an EMPTY dump on ${targetDevice} -> ${outPath}`
+    );
+    return false;
+  }
+
+  // dumpsys reports a missing target on stdout with exit 0, so it has to be caught here.
+  const head = fs.readFileSync(outPath, "utf8").slice(0, 200);
+  if (/^No process found/i.test(head.trim())) {
+    console.error(
+      `❌ ${command.name} found no such process on ${targetDevice} (${command.params}) -> ${outPath}`
+    );
+    return false;
+  }
+
+  return true;
 }
 
 async function connectWifi() {
@@ -207,9 +232,19 @@ async function outputBatteryStatsTo(
   const batterystats = { name: "batterystats", params: "" };
   const procstats = { name: "procstats", params: "--hours 1" };
 
-  await runCommand(meminfo, targetDevice, dir, fileName);
-  await runCommand(batterystats, targetDevice, dir, fileName);
-  await runCommand(procstats, targetDevice, dir, fileName);
+  const results = [
+    await runCommand(meminfo, targetDevice, dir, fileName),
+    await runCommand(batterystats, targetDevice, dir, fileName),
+    await runCommand(procstats, targetDevice, dir, fileName),
+  ];
+
+  const ok = results.every(Boolean);
+  if (!ok) {
+    console.error(
+      `⚠️  [${targetDevice || "default"}] Incomplete measurement data for ${dir}/*-${fileName}`
+    );
+  }
+  return ok;
 }
 
 // Helper function to ensure a directory exists
@@ -255,9 +290,17 @@ async function startUITest(
     const command = `adb ${getTarget(targetDevice)} shell am instrument -w -e debug false ${setupArgsString} -e class ${packageName}.${className}#${methodName} ${packageName}.${suffix}/androidx.test.runner.AndroidJUnitRunner`;
     console.log(command);
     const { stdout } = await exec(command);
-    
+
     if (stdout.includes("FAILURES!!!")) {
       throw new Error(stdout);
+    }
+
+    // A class#method that matches nothing still exits 0 and prints "OK (0 tests)", which is
+    // otherwise indistinguishable from a passing run - the experiment would measure nothing.
+    if (/OK \(0 tests?\)/.test(stdout) || /Tests run:\s*0\b/.test(stdout)) {
+      throw new Error(
+        `no tests matched ${packageName}.${className}#${methodName} - check the class and method names in config.json (they are case-sensitive)`
+      );
     }
   } catch (error) {
     console.error(`Error occurred during test execution: ${error.message}`);
