@@ -73,7 +73,8 @@
                         "parameters": {
                              "duration": {
                                 "quart_min": { "command": "s15" },
-                                "half_min": { "command": "s30" }
+                                "half_min": { "command": "s30" },
+                                "minute": { "command": "s60" }
                              },
                              "resolution": {
                                 "highest": { "command": "highest" },
@@ -89,11 +90,12 @@
             "short_form": "IG",
             "functions": [
                 {
-                "name": "runTest",
+                "name": "runtest",
                     "parameters": {
                         "duration_ms": {
                             "short":  { "command": "15000" },
-                            "medium":  { "command": "30000" }
+                            "medium":  { "command": "30000" },
+                            "minute":  { "command": "60000" }
                             },
                             "scroll_interval_ms": {
                                 "s3": { "command": "5000" }
@@ -112,12 +114,12 @@
                 "short_form": "WPP",
                 "functions": [
                     {
-                        "name": "SENDMESSAGE",
+                        "name": "sendmessage",
                         "parameters": {
-                            "message": [
-                                { "command": "medium" },
-                                { "command": "short" }
-                                ]
+                            "message": {
+                                "medium": { "command": "medium" },
+                                "short": { "command": "short" }
+                            }
                         }
                     }
                 ]
@@ -132,7 +134,8 @@
                     "parameters": {
                         "duration_ms": {
                             "short":  { "command": "15000" },
-                            "medium":  { "command": "30000" }                            
+                            "medium":  { "command": "30000" },
+                            "minute":  { "command": "60000" }
                             },
                         "autoscroll": {
                             "on":  { "command": "true" }

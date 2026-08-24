@@ -6,6 +6,9 @@ import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
+import android.content.Intent;
+
+import androidx.test.core.app.ApplicationProvider;
 import androidx.test.espresso.intent.Intents;
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -14,13 +17,24 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.uiautomator.UiDevice;
 
 import org.junit.After;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import pt.ulisboa.ciencias.userenergy.experiments.ShowTextActivity;
+
 @RunWith(AndroidJUnit4.class)
 @LargeTest
 public class ChangeTextBehaviorTest {
+
+    @Before
+    public void setUp() {
+        // tearDown unconditionally called Intents.release(), which throws
+        // "init() must be called prior to using this method" and masked the real result of
+        // every test in this class.
+        Intents.init();
+    }
 
     @After
     public void tearDown() throws InterruptedException {
@@ -47,24 +61,43 @@ public class ChangeTextBehaviorTest {
                     "Finalmente, esta é a décima linha.";
 
     /**
-     * Use {@link ActivityScenarioRule} to create and launch the activity under test, and close it
-     * after test completes. This is a replacement for {@link androidx.test.rule.ActivityTestRule}.
+     * Launches the activity that actually owns {@code show_text_view}.
+     *
+     * <p>This rule previously launched {@link MainActivity}, whose layout (activity_main)
+     * contains only fixed_title / fragment_container / bottom_navigation. Every assertion
+     * below targets {@code R.id.show_text_view}, which lives in activity_show_text - so the
+     * test could never pass, on any device. ShowTextActivity renders the text it is given
+     * through KEY_EXTRA_MESSAGE, so the message is supplied here.
      */
-    @Rule public ActivityScenarioRule<MainActivity> activityScenarioRule
-            = new ActivityScenarioRule<>(MainActivity.class);
+    @Rule public ActivityScenarioRule<ShowTextActivity> activityScenarioRule =
+            new ActivityScenarioRule<>(showTextIntent());
 
+    private static Intent showTextIntent() {
+        Intent intent = new Intent(
+                ApplicationProvider.getApplicationContext(), ShowTextActivity.class);
+        intent.putExtra(ShowTextActivity.KEY_EXTRA_MESSAGE, STRING_TO_BE_TYPED);
+        return intent;
+    }
+
+    /**
+     * Simulates typing {@code text} one character at a time, spread over {@code delay} ms per
+     * character.
+     *
+     * <p>The sleep was hardcoded to 1ms and ignored the {@code delay} argument, so a loop the
+     * callers size to span 60 seconds finished in about a third of a second - the energy
+     * measured covered almost no work.
+     */
     private void typeTextSlowly(final String text, final int delay) {
         StringBuilder typedText = new StringBuilder();
         for (char c : text.toCharArray()) {
             typedText.append(c);
-            //onView(withId(R.id.editTextUserInput)).perform(replaceText(typedText.toString()));
             try {
-                Thread.sleep(1);
+                Thread.sleep(Math.max(delay, 1));
             } catch (InterruptedException e) {
-                e.printStackTrace();
+                Thread.currentThread().interrupt();
+                return;
             }
         }
-        //onView(withId(R.id.editTextUserInput)).perform(closeSoftKeyboard());
     }
 
     @Test

@@ -34,6 +34,7 @@ public class SignalTest extends BaseWriteTest {
     @Test
     public void sendmessage() throws InterruptedException, UiObjectNotFoundException {
         TextMessage msg = parseMessageArg();
+        String chat = parseChatArg();
 
         ActivityScenario<SignalActivity> scenario = activityScenarioRule.getScenario();
         UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
@@ -52,19 +53,14 @@ public class SignalTest extends BaseWriteTest {
         if (!chatList.waitForExists(AUTOMATION_DELAY)) {
             throw new UiObjectNotFoundException("Chat list not found in " + SIGNAL_PACKAGE_NAME);
         }
-        chatList.getChildByInstance(new UiSelector().clickable(true), 0).click();
+        if (!openNamedChat(device, chat)) {
+            chatList.getChildByInstance(new UiSelector().clickable(true), 0).click();
+        }
 
         UiObject messageField = device.findObject(new UiSelector().className("android.widget.EditText"));
         if (messageField.waitForExists(5000)) {
             typeMessage(device, messageField, msg);
-
-            UiObject sendButton = device.findObject(new UiSelector().descriptionMatches("(?i).*send.*"));
-            if (!sendButton.exists()) {
-                sendButton = device.findObject(new UiSelector().resourceIdMatches("(?i).*send.*").clickable(true));
-            }
-            if (sendButton.exists()) {
-                sendButton.click();
-            }
+            sendAndVerify(device, messageField, msg);
         }
 
         Thread.sleep(250);

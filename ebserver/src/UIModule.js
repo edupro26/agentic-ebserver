@@ -11,6 +11,7 @@ async function run(args, devices = [""]) {
   console.log("Inside ui.run", args, devices);
   try {
     let experimentsQueue = [];
+    const failedRuns = [];
     const useMeross = !(args.includes('--no-meross') || process.env.USE_MEROSS === 'false');
     const meross = useMeross ? require("./merossCommands") : null;
     const isIOS = args.includes('--ios');
@@ -25,6 +26,15 @@ async function run(args, devices = [""]) {
           await meross.turnPlugOn();
         } catch (err) {
           console.error("Failed to turn plug on during cleanup:", err);
+        }
+      } else {
+        // Without Meross the charging state is faked through the platform layer, so it
+        // has to be released here or the device stays stuck "unplugged" after Ctrl+C.
+        try {
+          console.log("Restoring charging state before exiting...");
+          for (const d of devices) await adb.enableCharging(d);
+        } catch (err) {
+          console.error("Failed to restore charging during cleanup:", err);
         }
       }
       console.log("Cleanup complete. Exiting.");
@@ -78,14 +88,20 @@ async function run(args, devices = [""]) {
         console.log(`=======================================================`);
 
         let batteryLevel = await adb.getBatteryLevel(device);
-        if (batteryLevel < 25) {
+        // An emulator's battery never actually drains, and the `unplug` override below
+        // pins it wherever it was, so this loop would never exit on an AVD.
+        const isEmulator = (device || "").startsWith("emulator-");
+        if (!isEmulator && batteryLevel < 25) {
           console.log(`[Device: ${device || 'default'}] Battery is at ${batteryLevel}%. Pausing experiments to charge...`);
           if (useMeross) {
             await meross.turnPlugOn();
           } else {
+            // Clear the fake "unplugged" state, otherwise the device never reports
+            // charging and the wait loop below spins forever.
+            await adb.enableCharging(device);
             console.log(`[Device: ${device || 'default'}] ⚠️ PLEASE MANUALLY PLUG IN THE DEVICE TO CHARGE ⚠️`);
           }
-          
+
           while (batteryLevel < 95) {
             await new Promise(resolve => setTimeout(resolve, 60000));
             batteryLevel = await adb.getBatteryLevel(device);
@@ -102,11 +118,23 @@ async function run(args, devices = [""]) {
 
         if (useMeross) {
           await meross.turnPlugOff();
+        } else {
+          // No smart plug: tell the platform the device is on battery so batterystats
+          // actually records a discharge session (a no-op on iOS).
+          await adb.disableCharging(device);
         }
+
+        // Cutting mains power reaches the battery service ~15-25s later. Parameters applied
+        // before that land while the OS still thinks it is charging, and battery saver
+        // refuses to engage in that state - so wait for the device to actually be on battery.
+        await adb.waitUntilDischarging(device);
 
         // 1. Setup General Parameters
         // ---------------------------
-        const generalMsg = await adb.startUITest(
+        // Retried before giving up: the most common cause of a setup failure is a transient
+        // device state (a dozing screen, a setting that has not settled), which a second
+        // attempt clears.
+        let generalMsg = await adb.startUITest(
           device,
           "Util",
           "setupGeneralParameters",
@@ -116,8 +144,39 @@ async function run(args, devices = [""]) {
         );
 
         if (generalMsg === "error") {
-          console.error(`CRITICAL ERROR: Failed in setupGeneralParameters on device ${device}`);
-          process.exit(1);
+          console.error(
+            `⚠️  [Device: ${device || 'default'}] setupGeneralParameters failed - retrying once...`
+          );
+          await new Promise((r) => setTimeout(r, 5000));
+          generalMsg = await adb.startUITest(
+            device,
+            "Util",
+            "setupGeneralParameters",
+            exp.env.packageName,
+            exp.env.suffix,
+            exp.params.generalArgsString
+          );
+        }
+
+        // A queue of a thousand experiments must not be destroyed by one bad cell. Skip this
+        // experiment, record why, and carry on - the summary at the end lists every skip.
+        if (generalMsg === "error") {
+          const outputDir = await adb.buildOutputDir(device, exp.env.appName, exp.output.fileName);
+          fs.writeFileSync(
+            `${outputDir}/FAILED-setup.txt`,
+            `setupGeneralParameters failed twice for ${exp.output.fileName}.\n` +
+              `Parameters were not applied, so no run in this cell is valid.\n`
+          );
+          failedRuns.push({
+            device: device || "default",
+            fileName: exp.output.fileName,
+            run: "setup",
+            reasons: ["setupGeneralParameters failed twice - experiment skipped"],
+          });
+          console.error(
+            `❌ [Device: ${device || 'default'}] SKIPPING ${exp.output.fileName} - parameters could not be applied`
+          );
+          continue;
         }
 
         // 2. Setup Specific Methods (if defined)
@@ -153,7 +212,7 @@ async function run(args, devices = [""]) {
           }
 
           // Run the specific test function
-          await adb.startUITest(
+          const testResult = await adb.startUITest(
             device,
             exp.execution.className,
             exp.execution.functionName,
@@ -169,12 +228,12 @@ async function run(args, devices = [""]) {
           await batteryPoller.stop(outputDir, run);
 
           // Save battery stats
-          await adb.outputBatteryStatsTo(
+          const statsOk = await adb.outputBatteryStatsTo(
             device,
             exp.env.appName,
             exp.output.fileName,
             run,
-            `${exp.env.packageName}.${exp.env.suffix}`
+            exp.env.measurePackage || exp.env.packageName
           );
 
           // Pull the second, independent BatteryManager-based reading (written by the
@@ -186,6 +245,24 @@ async function run(args, devices = [""]) {
             run,
             exp.env.packageName
           );
+
+          // A failed test still produces output files, so mark the run on disk. Continuing
+          // is deliberate - one flaky run should not abandon a long queue - but the marker
+          // keeps the bad data from being mistaken for a good measurement downstream.
+          if (testResult === "error" || statsOk === false) {
+            const reasons = [];
+            if (testResult === "error") reasons.push("test execution failed");
+            if (statsOk === false) reasons.push("incomplete measurement data");
+            failedRuns.push({ device: device || "default", fileName: exp.output.fileName, run, reasons });
+            fs.writeFileSync(
+              `${outputDir}/FAILED-${run}.txt`,
+              `Run ${run} of ${exp.execution.className}#${exp.execution.functionName} is NOT valid data.\n` +
+                `Reason: ${reasons.join("; ")}\n`
+            );
+            console.error(
+              `❌ [Device: ${device || 'default'}] Run ${run} INVALID (${reasons.join("; ")}) - marked FAILED-${run}.txt`
+            );
+          }
 
           // Clean battery stats for next run
           await adb.cleanBatteryStatus(device);
@@ -211,14 +288,23 @@ async function run(args, devices = [""]) {
 
     await Promise.all(devices.map(device => worker(device)));
 
-    for (const device of devices) {
-      if (!(args.includes('--no-meross') || process.env.USE_MEROSS === 'false')) {
-        await meross.turnPlugOn();
-      }
+    if (useMeross) {
+      await meross.turnPlugOn();
+    } else {
+      for (const device of devices) await adb.enableCharging(device);
     }
 
-    console.log("\nAll experiments in the queue have been executed successfully.");
-    process.exit(0);
+    if (failedRuns.length === 0) {
+      console.log("\n✅ All experiments in the queue have been executed successfully.");
+      process.exit(0);
+    }
+
+    console.error(`\n⚠️  Queue finished, but ${failedRuns.length} run(s) produced INVALID data:`);
+    for (const f of failedRuns) {
+      console.error(`   - [${f.device}] ${f.fileName} run ${f.run}: ${f.reasons.join("; ")}`);
+    }
+    console.error("Each is marked with a FAILED-<run>.txt next to its output. Exclude them from analysis.");
+    process.exit(1);
 
   } catch (error) {
     console.error("An error occurred during execution:", error);
@@ -254,6 +340,7 @@ function generateExperimentsQueue() {
       Joi.object({
         class_name: Joi.string().required(),
         short_form: Joi.string().required(),
+        measure_package: Joi.string().optional(),
         skip_general: Joi.array().items(Joi.object({ command: Joi.string().required() })).optional(),
         functions: Joi.array().items(
           Joi.object({
@@ -285,7 +372,7 @@ function generateExperimentsQueue() {
   const queue = [];
 
   for (const test of tests) {
-    const { class_name, short_form, skip_general, functions, setup_methods } = test;
+    const { class_name, short_form, skip_general, functions, setup_methods, measure_package } = test;
 
     // Handle skip_general logic
     const generalParams = { ...general_parameters };
@@ -367,10 +454,17 @@ function generateExperimentsQueue() {
             packageName: config.package_name,
             appName: config.app_name,
             suffix: config.suffix,
+            // Process to profile with `dumpsys meminfo`. Defaults to the instrumentation
+            // process, which is the one still alive when the dump is taken (the app's own
+            // process is already gone). Set `measure_package` on a test to point at a
+            // third-party app instead, e.g. com.google.android.youtube for YouTubeTest.
+            measurePackage: measure_package || `${config.package_name}.${config.suffix}`,
           },
           execution: {
             className: class_name,
-            functionName: functionName.toLowerCase(),
+            // Kept verbatim: the JUnit runner matches method names case-sensitively, and a
+            // lowercased name silently matches nothing ("OK (0 tests)") instead of failing.
+            functionName: functionName,
             runRange: { start: config.exec_start, end: config.exec_end },
           },
           params: {

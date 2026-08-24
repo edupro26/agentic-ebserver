@@ -14,8 +14,12 @@ async function initMeross() {
   if (plugDevice) return plugDevice;
   
   if (!options.email || !options.password) {
-    console.error("Meross credentials (MEROSS_EMAIL, MEROSS_PASSWORD) are missing in .env");
-    return null;
+    // Thrown rather than logged: a null plug silently degrades into "measure while the
+    // device is charging", which produces a full set of plausible-looking but invalid runs.
+    throw new Error(
+      "Meross credentials are missing. Create ebserver/.env with MEROSS_EMAIL and " +
+        "MEROSS_PASSWORD, or run with --no-meross to manage charging over adb instead."
+    );
   }
 
   if (!connectionPromise) {
@@ -42,49 +46,42 @@ async function initMeross() {
         }
 
         if (!plugDevice) {
-          console.error("No Meross devices found on the account.");
-        } else {
-          console.log(`Successfully bound to Meross device: ${plugDevice.name}`);
+          throw new Error(
+            "No Meross devices found on the account - cannot control charging."
+          );
         }
-        
+        console.log(`Successfully bound to Meross device: ${plugDevice.name}`);
         return plugDevice;
       } catch (err) {
-        console.error("Error connecting to Meross:", err);
-        return null;
+        // Reset so a later call can retry instead of reusing a rejected promise.
+        connectionPromise = null;
+        throw err;
       }
     })();
   }
   return connectionPromise;
 }
 
-async function turnPlugOn() {
-  try {
-    const device = await initMeross();
-    if (device && device.toggle) {
-      console.log(`Turning ON ${device.name}...`);
-      await device.toggle.set({ channel: 0, on: true });
-      console.log("Meross Plug turned ON.");
-    } else {
-      console.error("Device does not support toggle commands.");
-    }
-  } catch (e) {
-    console.error("Error turning plug on:", e);
+async function setPlug(on) {
+  const device = await initMeross();
+  if (!device || !device.toggle) {
+    throw new Error(
+      `Meross device ${device ? device.name : "(none)"} does not support toggle commands.`
+    );
   }
+  console.log(`Turning ${on ? "ON" : "OFF"} ${device.name}...`);
+  await device.toggle.set({ channel: 0, on });
+  console.log(`Meross Plug turned ${on ? "ON" : "OFF"}.`);
+}
+
+// Failures propagate on purpose. turnPlugOff() not taking effect means the device stays on
+// mains for the whole experiment, so the run must stop rather than record charging data.
+async function turnPlugOn() {
+  await setPlug(true);
 }
 
 async function turnPlugOff() {
-  try {
-    const device = await initMeross();
-    if (device && device.toggle) {
-      console.log(`Turning OFF ${device.name}...`);
-      await device.toggle.set({ channel: 0, on: false });
-      console.log("Meross Plug turned OFF.");
-    } else {
-      console.error("Device does not support toggle commands.");
-    }
-  } catch (e) {
-    console.error("Error turning plug off:", e);
-  }
+  await setPlug(false);
 }
 
 module.exports = {

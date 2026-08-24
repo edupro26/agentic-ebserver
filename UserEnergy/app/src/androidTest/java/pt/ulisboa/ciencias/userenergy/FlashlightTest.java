@@ -136,10 +136,12 @@ public class FlashlightTest {
                 try {
                     // Try normal Camera2 torch first
                     cameraManager.turnOnTorchWithStrengthLevel(cameraId, selectedIntensity);
+                    // The torch must be on for exactly `duration`. The previous code slept
+                    // the full duration and *then* scheduled the turn-off another duration
+                    // later, on a handler that dies with the test - so the torch burned for
+                    // 2x the requested window and was usually left on afterwards.
                     Thread.sleep(duration);
-
-                    flashlightHandler.postDelayed(() ->
-                            turnOffFlashlightForTest(cameraManager), duration);
+                    turnOffFlashlightForTest(cameraManager);
                     return;
                 } catch (IllegalArgumentException iae) {
                     // UI path if Camera2 reports "no flashlight"

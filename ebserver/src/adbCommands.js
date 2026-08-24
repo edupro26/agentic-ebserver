@@ -1,17 +1,44 @@
 const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const util = require("util");
 const exec = util.promisify(require("child_process").exec);
 
+// Returns true when the dump landed with usable content. The shell redirect creates the
+// file even when dumpsys fails, so a bad dump otherwise leaves a valid-looking empty file.
 async function runCommand(command, targetDevice, dir, fileName) {
+  const outPath = `${dir}/${command.name}-${fileName}`;
   try {
     await exec(
       `adb ${getTarget(targetDevice)} shell dumpsys ${command.name} ${
         command.params
-      } > ${dir}/${command.name}-${fileName}`
+      } > ${outPath}`
     );
   } catch (error) {
-    console.log(`ERROR EXECUTING ` + command.name + ` ON ${targetDevice}`);
+    console.error(
+      `❌ ERROR EXECUTING ${command.name} ON ${targetDevice}: ${error.message}`
+    );
+    return false;
   }
+
+  const size = fs.existsSync(outPath) ? fs.statSync(outPath).size : 0;
+  if (size === 0) {
+    console.error(
+      `❌ ${command.name} produced an EMPTY dump on ${targetDevice} -> ${outPath}`
+    );
+    return false;
+  }
+
+  // dumpsys reports a missing target on stdout with exit 0, so it has to be caught here.
+  const head = fs.readFileSync(outPath, "utf8").slice(0, 200);
+  if (/^No process found/i.test(head.trim())) {
+    console.error(
+      `❌ ${command.name} found no such process on ${targetDevice} (${command.params}) -> ${outPath}`
+    );
+    return false;
+  }
+
+  return true;
 }
 
 async function connectWifi() {
@@ -172,6 +199,46 @@ async function enableCharging(targetDevice = "") {
   }
 }
 
+async function isCharging(targetDevice = "") {
+  try {
+    const { stdout } = await exec(
+      `adb ${getTarget(targetDevice)} shell dumpsys battery`
+    );
+    return /(AC|USB|Wireless) powered:\s*true/.test(stdout);
+  } catch (error) {
+    console.log(`ERROR READING POWER STATE ${targetDevice}`);
+    return false;
+  }
+}
+
+/**
+ * Blocks until the platform stops reporting an attached power source.
+ *
+ * Cutting a smart plug takes effect in the battery service only after ~15-25s. Anything
+ * configured in that window is applied while the OS still believes it is charging, and
+ * Android refuses to enter battery saver in that state - so a "saving-on" experiment would
+ * silently run with battery saver off.
+ */
+async function waitUntilDischarging(targetDevice = "", timeoutMs = 60000) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    if (!(await isCharging(targetDevice))) {
+      const waited = ((Date.now() - startedAt) / 1000).toFixed(0);
+      console.log(
+        `[Device: ${targetDevice || "default"}] On battery after ${waited}s.`
+      );
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  console.error(
+    `⚠️  [Device: ${targetDevice || "default"}] Still reports charging after ${timeoutMs / 1000}s. ` +
+      `Check that the plug actually controls this device's charger - battery saver cannot ` +
+      `engage and energy data will reflect a charging device.`
+  );
+  return false;
+}
+
 async function buildOutputDir(targetDevice = "", framework, currentTest) {
   const device = await exec(
     "adb" + getTarget(targetDevice) + " shell getprop ro.product.model"
@@ -207,9 +274,27 @@ async function outputBatteryStatsTo(
   const batterystats = { name: "batterystats", params: "" };
   const procstats = { name: "procstats", params: "--hours 1" };
 
-  await runCommand(meminfo, targetDevice, dir, fileName);
-  await runCommand(batterystats, targetDevice, dir, fileName);
-  await runCommand(procstats, targetDevice, dir, fileName);
+  // meminfo is supplementary: some tests (FlashlightTest) finish their activity and the
+  // instrumentation process is gone before the dump runs. That must not invalidate a run
+  // whose energy data - batterystats, procstats, perfetto, batterymanager - is complete.
+  const meminfoOk = await runCommand(meminfo, targetDevice, dir, fileName);
+  if (!meminfoOk) {
+    console.log(
+      `   (meminfo unavailable for ${fileName} - process already exited; energy data unaffected)`
+    );
+  }
+
+  const energyOk = [
+    await runCommand(batterystats, targetDevice, dir, fileName),
+    await runCommand(procstats, targetDevice, dir, fileName),
+  ].every(Boolean);
+
+  if (!energyOk) {
+    console.error(
+      `⚠️  [${targetDevice || "default"}] Incomplete ENERGY data for ${dir}/*-${fileName}`
+    );
+  }
+  return energyOk;
 }
 
 // Pulls the second, independent energy reading BaseWriteTest.java captures in-process
@@ -293,9 +378,17 @@ async function startUITest(
     const command = `adb ${getTarget(targetDevice)} shell am instrument -w -e debug false ${setupArgsString} -e class ${packageName}.${className}#${methodName} ${packageName}.${suffix}/androidx.test.runner.AndroidJUnitRunner`;
     console.log(command);
     const { stdout } = await exec(command);
-    
+
     if (stdout.includes("FAILURES!!!")) {
       throw new Error(stdout);
+    }
+
+    // A class#method that matches nothing still exits 0 and prints "OK (0 tests)", which is
+    // otherwise indistinguishable from a passing run - the experiment would measure nothing.
+    if (/OK \(0 tests?\)/.test(stdout) || /Tests run:\s*0\b/.test(stdout)) {
+      throw new Error(
+        `no tests matched ${packageName}.${className}#${methodName} - check the class and method names in config.json (they are case-sensitive)`
+      );
     }
   } catch (error) {
     console.error(`Error occurred during test execution: ${error.message}`);
@@ -355,7 +448,10 @@ async function startBatteryPolling(targetDevice = "") {
       if (samples.length === 0) return;
       const header = "timestamp_ms,current_ua,voltage_uv,power_mw";
       const rows = samples.map(({ timestamp, currentUa, voltageUv }) => {
-        const powerMw = ((currentUa * voltageUv) / 1e12).toFixed(3);
+        // uA * uV = pW, so /1e9 gives mW. The previous /1e12 yielded watts under a
+        // "power_mw" header - every recorded power figure was 1000x too small.
+        // Sign is preserved: negative means the battery is discharging.
+        const powerMw = ((currentUa * voltageUv) / 1e9).toFixed(3);
         return `${timestamp},${currentUa},${voltageUv},${powerMw}`;
       });
       fs.writeFileSync(
@@ -370,8 +466,11 @@ async function startBatteryPolling(targetDevice = "") {
 // PERFETTO TRACING
 // ============================================================
 
-const PERFETTO_TRACE_PATH = "/data/local/tmp/userenergy_trace.pb";
-const PERFETTO_CONFIG_PATH = "/data/local/tmp/userenergy_perfetto.pbtx";
+// The traced daemon runs as its own user and cannot read files adb pushes into
+// /data/local/tmp (errno 13), so the trace never started. These two directories are the
+// ones Perfetto guarantees itself access to.
+const PERFETTO_TRACE_PATH = "/data/misc/perfetto-traces/userenergy_trace.pb";
+const PERFETTO_CONFIG_PATH = "/data/misc/perfetto-configs/userenergy_perfetto.pbtx";
 
 const PERFETTO_CONFIG = [
   "buffers { size_kb: 32768 fill_policy: RING_BUFFER }",
@@ -404,7 +503,8 @@ async function checkPerfettoSupport(targetDevice = "") {
 
 async function startPerfettoTrace(targetDevice = "") {
   try {
-    const tmpPath = `/tmp/userenergy_perfetto_${Date.now()}.pbtx`;
+    // os.tmpdir() rather than a hardcoded /tmp, which is not a valid path on Windows.
+    const tmpPath = path.join(os.tmpdir(), `userenergy_perfetto_${Date.now()}.pbtx`);
     fs.writeFileSync(tmpPath, PERFETTO_CONFIG);
     await exec(
       `adb ${getTarget(targetDevice)} push ${tmpPath} ${PERFETTO_CONFIG_PATH}`
@@ -428,11 +528,27 @@ async function stopAndPullPerfettoTrace(targetDevice = "", pid, dir, counter) {
       `adb ${getTarget(targetDevice)} shell "kill -SIGTERM ${pid} 2>/dev/null || true"`
     );
     await new Promise((r) => setTimeout(r, 2000));
+    const localTrace = `${dir}/perfetto-${counter}.pb`;
     await exec(
-      `adb ${getTarget(targetDevice)} pull ${PERFETTO_TRACE_PATH} "${dir}/perfetto-${counter}.pb"`
+      `adb ${getTarget(targetDevice)} pull ${PERFETTO_TRACE_PATH} "${localTrace}"`
     );
+
+    // A failed pull still leaves the previous run's file in place, so check it landed.
+    const size = fs.existsSync(localTrace) ? fs.statSync(localTrace).size : 0;
+    if (size === 0) {
+      console.error(
+        `❌ Perfetto trace missing or empty on ${targetDevice} -> ${localTrace}`
+      );
+      return false;
+    }
+    // Remove it so the next run cannot silently re-pull this same trace.
+    await exec(
+      `adb ${getTarget(targetDevice)} shell rm -f ${PERFETTO_TRACE_PATH}`
+    );
+    return true;
   } catch (error) {
-    console.log(`ERROR STOPPING PERFETTO TRACE ${targetDevice}: ${error.message}`);
+    console.error(`❌ ERROR STOPPING PERFETTO TRACE ${targetDevice}: ${error.message}`);
+    return false;
   }
 }
 
@@ -455,6 +571,8 @@ module.exports = {
   getBatteryLevel,
   disableCharging,
   enableCharging,
+  isCharging,
+  waitUntilDischarging,
   buildOutputDir,
   outputBatteryStatsTo,
   outputBatteryStatsTest,
