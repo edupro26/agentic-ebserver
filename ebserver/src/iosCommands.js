@@ -60,6 +60,9 @@ async function getBatteryLevel(targetDevice = "") {
 }
 
 async function disableCharging(targetDevice = "") { return; }
+// iOS charging is not controllable from here, so there is nothing to wait for.
+async function isCharging(targetDevice = "") { return false; }
+async function waitUntilDischarging(targetDevice = "", timeoutMs = 0) { return true; }
 async function enableCharging(targetDevice = "") { return; }
 
 async function buildOutputDir(targetDevice = "", framework, currentTest) {
@@ -255,6 +258,8 @@ module.exports = {
   getBatteryLevel,
   disableCharging,
   enableCharging,
+  isCharging,
+  waitUntilDischarging,
   buildOutputDir,
   outputBatteryStatsTo,
   outputBatteryStatsTest,

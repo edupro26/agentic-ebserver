@@ -25,6 +25,34 @@ import pt.ulisboa.ciencias.userenergy.enums.Theme;
 @LargeTest
 public class Util {
 
+    /** Time for a settings write to propagate through the relevant system service. */
+    private static final long SETTLE_MS = 1500;
+
+    /**
+     * Wakes and unlocks the screen, then waits for the display to actually be on.
+     *
+     * <p>Brightness and refresh-rate changes are no-ops against a dozing display, so this
+     * must happen before any parameter is applied and before any measurement starts.
+     */
+    public static void wakeScreen() throws Exception {
+        UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+        if (!device.isScreenOn()) {
+            device.wakeUp();
+            Thread.sleep(1000);
+        }
+        // Dismiss the keyguard if one is present; a locked screen also blocks UI automation.
+        device.executeShellCommand("wm dismiss-keyguard");
+        Thread.sleep(500);
+
+        for (int i = 0; i < 10 && !device.isScreenOn(); i++) {
+            device.wakeUp();
+            Thread.sleep(500);
+        }
+        if (!device.isScreenOn()) {
+            throw new AssertionError("Screen would not turn on - cannot apply display settings.");
+        }
+    }
+
     /**
      * Test: Set refresh rate to 30 FPS.
      */
@@ -60,6 +88,25 @@ public class Util {
         UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
         device.executeShellCommand("settings put system peak_refresh_rate " + refreshRate.value);
         device.executeShellCommand("settings put system min_refresh_rate " + refreshRate.value);
+        Thread.sleep(SETTLE_MS);
+
+        for (String key : new String[] {"peak_refresh_rate", "min_refresh_rate"}) {
+            String got = device.executeShellCommand("settings get system " + key).trim();
+            if (!approximately(got, refreshRate.value)) {
+                throw new AssertionError(
+                        "Refresh rate did not apply: wanted " + key + "=" + refreshRate.value
+                                + " but read '" + got + "'.");
+            }
+        }
+    }
+
+    /** Compares a settings readback against the requested rate, tolerating 60 vs 60.0. */
+    private static boolean approximately(String got, double want) {
+        try {
+            return Math.abs(Double.parseDouble(got) - want) < 0.5;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     /**
@@ -87,14 +134,19 @@ public class Util {
      */
     public static void setAirplaneMode(AirplaneMode airplane) throws InterruptedException, IOException {
         UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
-        if (airplane == AirplaneMode.ON) {
-            device.executeShellCommand("settings put global airplane_mode_on 1");
-            device.executeShellCommand("am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true");
-            device.executeShellCommand("svc wifi enable");
-        } else {
-            device.executeShellCommand("settings put global airplane_mode_on 0");
-            device.executeShellCommand("am broadcast -a android.intent.action.AIRPLANE_MODE --ez state false");
-            device.executeShellCommand("svc wifi enable");
+        String want = airplane == AirplaneMode.ON ? "1" : "0";
+        String state = airplane == AirplaneMode.ON ? "true" : "false";
+        device.executeShellCommand("settings put global airplane_mode_on " + want);
+        device.executeShellCommand(
+                "am broadcast -a android.intent.action.AIRPLANE_MODE --ez state " + state);
+        // Wi-Fi is re-enabled in both branches so adb-over-Wi-Fi survives the toggle.
+        device.executeShellCommand("svc wifi enable");
+        Thread.sleep(SETTLE_MS);
+
+        String got = device.executeShellCommand("settings get global airplane_mode_on").trim();
+        if (!want.equals(got)) {
+            throw new AssertionError(
+                    "Airplane mode did not apply: wanted " + want + " but read '" + got + "'.");
         }
     }
 
@@ -123,11 +175,31 @@ public class Util {
      */
     public static void setBatterySaving(BatterySaving saving) throws InterruptedException, IOException {
         UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
-        if (saving == BatterySaving.ON) {
-            device.executeShellCommand("settings put global low_power 1");
-        } else {
-            device.executeShellCommand("settings put global low_power 0");
+        String want = saving == BatterySaving.ON ? "1" : "0";
+        device.executeShellCommand("settings put global low_power " + want);
+        Thread.sleep(SETTLE_MS);
+
+        // Android silently refuses to enter battery saver while the device is charging, so
+        // the write above can succeed and change nothing. Without this check the experiment
+        // records "saving-on" data taken with battery saver off.
+        String got = device.executeShellCommand("settings get global low_power").trim();
+        if (!want.equals(got)) {
+            throw new AssertionError(
+                    "Battery saver did not apply: wanted low_power=" + want + " but read '" + got + "'.");
         }
+        if (saving == BatterySaving.ON && isCharging(device)) {
+            throw new AssertionError(
+                    "Battery saver cannot engage while the device is charging. Unplug it (or let "
+                            + "ebserver cut the Meross plug / run `dumpsys battery unplug`) before this test.");
+        }
+    }
+
+    /** True when the platform still reports an attached power source. */
+    private static boolean isCharging(UiDevice device) throws IOException {
+        String dump = device.executeShellCommand("dumpsys battery");
+        return dump.contains("AC powered: true")
+                || dump.contains("USB powered: true")
+                || dump.contains("Wireless powered: true");
     }
 
     /**
@@ -148,10 +220,15 @@ public class Util {
 
     public static void setTheme(Theme theme) throws InterruptedException, IOException {
         UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
-        if (theme == Theme.DARK) {
-            device.executeShellCommand("cmd uimode night yes");
-        } else {
-            device.executeShellCommand("cmd uimode night no");
+        String want = theme == Theme.DARK ? "yes" : "no";
+        device.executeShellCommand("cmd uimode night " + want);
+        Thread.sleep(SETTLE_MS);
+
+        // `cmd uimode night` echoes the resulting mode, e.g. "Night mode: no".
+        String got = device.executeShellCommand("cmd uimode night").trim();
+        if (!got.toLowerCase().endsWith(want)) {
+            throw new AssertionError(
+                    "Theme did not apply: wanted night=" + want + " but read '" + got + "'.");
         }
     }
 
@@ -207,7 +284,60 @@ public class Util {
      */
     public static void setBrightness(Bright brightness) throws IOException, InterruptedException {
         UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
-        device.executeShellCommand("settings put system screen_brightness " + brightness.value);
+
+        // The platform clamps the minimum to 1, so ZERO(0) legitimately reads back as 1.
+        int wanted = Math.max(brightness.value, 1);
+        int actual = -1;
+
+        // Just after the screen wakes, the display service restores its own brightness and
+        // briefly overrides the value written here - a single write then reads back as the
+        // previous level. Re-applying until it holds is reliable; failing on the first read
+        // is not.
+        for (int attempt = 0; attempt < 6; attempt++) {
+            // Adaptive brightness continuously rewrites screen_brightness from the ambient
+            // light sensor, so auto mode must be off or the manual value is overwritten.
+            device.executeShellCommand("settings put system screen_brightness_mode 0");
+            device.executeShellCommand("settings put system screen_brightness " + brightness.value);
+            Thread.sleep(SETTLE_MS);
+
+            String got = device.executeShellCommand("settings get system screen_brightness").trim();
+            try {
+                actual = Integer.parseInt(got);
+            } catch (NumberFormatException e) {
+                throw new AssertionError("Could not read back screen_brightness, got '" + got + "'.");
+            }
+            if (actual == wanted) {
+                return;
+            }
+        }
+
+        {
+            throw new AssertionError(
+                    "Brightness did not apply: wanted " + wanted + " but the device settled at " + actual
+                            + ". " + thermalHint(device)
+                            + " Energy measurements taken now would not reflect brightness-"
+                            + brightness.name().toLowerCase() + ".");
+        }
+    }
+
+    /**
+     * Display brightness is capped while the device is thermally throttled, which silently
+     * lowers high brightness values. Surfaced in the failure message so a capped run is not
+     * mistaken for a broken command.
+     */
+    private static String thermalHint(UiDevice device) {
+        try {
+            String dump = device.executeShellCommand("dumpsys thermalservice");
+            java.util.regex.Matcher m =
+                    java.util.regex.Pattern.compile("Thermal Status:\\s*(\\d+)").matcher(dump);
+            if (m.find() && Integer.parseInt(m.group(1)) > 0) {
+                return "Device is thermally throttled (Thermal Status: " + m.group(1)
+                        + "), which caps display brightness - let it cool before measuring.";
+            }
+        } catch (Exception ignored) {
+            // Diagnostic only; never mask the original assertion.
+        }
+        return "";
     }
 
     /**
@@ -218,6 +348,12 @@ public class Util {
     @Test
     public void setupGeneralParameters() {
         try {
+            // The device dozes in the gap between experiments, and the display service will
+            // not apply a brightness change while the screen is off - it keeps reporting the
+            // previous value, which made the verification below fail on a correct command.
+            // Every measurement must start from an awake screen anyway.
+            wakeScreen();
+
             int count = 0;
             // Parse parameters from adb arguments
             String theme = InstrumentationRegistry.getArguments().getString("theme");
@@ -278,8 +414,14 @@ public class Util {
             {"system", "min_refresh_rate"},
             {"system", "peak_refresh_rate"},
             {"system", "screen_brightness"},
+            // setBrightness turns adaptive brightness off; without restoring it the phone is
+            // left on manual brightness long after the experiment ends.
+            {"system", "screen_brightness_mode"},
             {"global", "airplane_mode_on"},
-            {"global", "low_power"}
+            {"global", "low_power"},
+            // Set by the platform when battery saver is enabled; if left behind, battery
+            // saver silently re-engages on the next discharge and taints later runs.
+            {"global", "low_power_sticky"}
         };
         StringBuilder failures = new StringBuilder();
         try {

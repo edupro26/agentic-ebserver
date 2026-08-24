@@ -33,6 +33,7 @@ public class WhatsAppTest extends BaseWriteTest {
     @Test
     public void sendmessage() throws InterruptedException, UiObjectNotFoundException {
         TextMessage msg = parseMessageArg();
+        String chat = parseChatArg();
 
         ActivityScenario<WhatsAppActivity> scenario = activityScenarioRule.getScenario();
         UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
@@ -47,23 +48,20 @@ public class WhatsAppTest extends BaseWriteTest {
 
         Thread.sleep(AUTOMATION_DELAY);
 
-        UiObject firstChat = device.findObject(new UiSelector()
-                .resourceId("com.whatsapp:id/contact_row_container"));
-        if (!firstChat.waitForExists(AUTOMATION_DELAY) || !firstChat.isClickable()) {
-            throw new UiObjectNotFoundException("Could not find the first chat item.");
+        if (!openNamedChat(device, chat)) {
+            UiObject firstChat = device.findObject(new UiSelector()
+                    .resourceId("com.whatsapp:id/contact_row_container"));
+            if (!firstChat.waitForExists(AUTOMATION_DELAY) || !firstChat.isClickable()) {
+                throw new UiObjectNotFoundException("Could not find the first chat item.");
+            }
+            firstChat.click();
         }
-        firstChat.click();
 
         UiObject messageField = device.findObject(
                 new UiSelector().resourceId("com.whatsapp:id/entry"));
         if (messageField.waitForExists(5000)) {
             typeMessage(device, messageField, msg);
-
-            UiObject sendButton = device.findObject(
-                    new UiSelector().descriptionContains("Send"));
-            if (sendButton.exists()) {
-                sendButton.click();
-            }
+            sendAndVerify(device, messageField, msg);
         }
 
         Thread.sleep(250);

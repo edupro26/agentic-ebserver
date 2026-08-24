@@ -34,6 +34,7 @@ public class TelegramTest extends BaseWriteTest {
     @Test
     public void sendmessage() throws InterruptedException, UiObjectNotFoundException {
         TextMessage msg = parseMessageArg();
+        String chat = parseChatArg();
 
         ActivityScenario<TelegramActivity> scenario = activityScenarioRule.getScenario();
         UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
@@ -52,19 +53,14 @@ public class TelegramTest extends BaseWriteTest {
         if (!chatList.waitForExists(AUTOMATION_DELAY)) {
             throw new UiObjectNotFoundException("Chat list not found in " + TELEGRAM_PACKAGE_NAME);
         }
-        chatList.getChildByInstance(new UiSelector().clickable(true), 0).click();
+        if (!openNamedChat(device, chat)) {
+            openFirstChat(device, chatList);
+        }
 
         UiObject messageField = device.findObject(new UiSelector().className("android.widget.EditText"));
         if (messageField.waitForExists(5000)) {
             typeMessage(device, messageField, msg);
-
-            UiObject sendButton = device.findObject(new UiSelector().descriptionMatches("(?i).*send.*"));
-            if (!sendButton.exists()) {
-                sendButton = device.findObject(new UiSelector().resourceIdMatches("(?i).*send.*").clickable(true));
-            }
-            if (sendButton.exists()) {
-                sendButton.click();
-            }
+            sendAndVerify(device, messageField, msg);
         }
  
         Thread.sleep(250);
@@ -76,5 +72,44 @@ public class TelegramTest extends BaseWriteTest {
         }
 
         Thread.sleep(1000);
+    }
+
+    /**
+     * Opens the first conversation in the chat list.
+     *
+     * <p>Telegram draws its chat rows as custom cells that are not reported as
+     * {@code clickable} in the accessibility tree, so selecting by {@code clickable(true)}
+     * (which works for WhatsApp's contact_row_container) throws UiObjectNotFoundException.
+     * This falls back to the first child of the list, and finally to a tap at the row's
+     * centre, so the test works regardless of how the cells expose themselves.
+     */
+    private static void openFirstChat(UiDevice device, UiScrollable chatList)
+            throws UiObjectNotFoundException {
+        try {
+            chatList.getChildByInstance(new UiSelector().clickable(true), 0).click();
+            return;
+        } catch (UiObjectNotFoundException ignored) {
+            // Cells are not exposed as clickable; fall through.
+        }
+
+        UiObject firstRow = chatList.getChild(new UiSelector().index(0));
+        if (firstRow.exists()) {
+            try {
+                firstRow.click();
+                return;
+            } catch (UiObjectNotFoundException ignored) {
+                // Fall through to a coordinate tap.
+            }
+        }
+
+        android.graphics.Rect bounds = chatList.getVisibleBounds();
+        // First row sits just below the list's top edge; tap a little way into it.
+        int x = bounds.centerX();
+        int y = bounds.top + (int) (device.getDisplayHeight() * 0.08);
+        if (!device.click(x, y)) {
+            throw new UiObjectNotFoundException(
+                    "Could not open the first Telegram chat (tried clickable child, first child, and tap at "
+                            + x + "," + y + ")");
+        }
     }
 }

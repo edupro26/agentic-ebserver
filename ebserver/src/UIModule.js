@@ -124,9 +124,17 @@ async function run(args, devices = [""]) {
           await adb.disableCharging(device);
         }
 
+        // Cutting mains power reaches the battery service ~15-25s later. Parameters applied
+        // before that land while the OS still thinks it is charging, and battery saver
+        // refuses to engage in that state - so wait for the device to actually be on battery.
+        await adb.waitUntilDischarging(device);
+
         // 1. Setup General Parameters
         // ---------------------------
-        const generalMsg = await adb.startUITest(
+        // Retried before giving up: the most common cause of a setup failure is a transient
+        // device state (a dozing screen, a setting that has not settled), which a second
+        // attempt clears.
+        let generalMsg = await adb.startUITest(
           device,
           "Util",
           "setupGeneralParameters",
@@ -136,8 +144,39 @@ async function run(args, devices = [""]) {
         );
 
         if (generalMsg === "error") {
-          console.error(`CRITICAL ERROR: Failed in setupGeneralParameters on device ${device}`);
-          process.exit(1);
+          console.error(
+            `⚠️  [Device: ${device || 'default'}] setupGeneralParameters failed - retrying once...`
+          );
+          await new Promise((r) => setTimeout(r, 5000));
+          generalMsg = await adb.startUITest(
+            device,
+            "Util",
+            "setupGeneralParameters",
+            exp.env.packageName,
+            exp.env.suffix,
+            exp.params.generalArgsString
+          );
+        }
+
+        // A queue of a thousand experiments must not be destroyed by one bad cell. Skip this
+        // experiment, record why, and carry on - the summary at the end lists every skip.
+        if (generalMsg === "error") {
+          const outputDir = await adb.buildOutputDir(device, exp.env.appName, exp.output.fileName);
+          fs.writeFileSync(
+            `${outputDir}/FAILED-setup.txt`,
+            `setupGeneralParameters failed twice for ${exp.output.fileName}.\n` +
+              `Parameters were not applied, so no run in this cell is valid.\n`
+          );
+          failedRuns.push({
+            device: device || "default",
+            fileName: exp.output.fileName,
+            run: "setup",
+            reasons: ["setupGeneralParameters failed twice - experiment skipped"],
+          });
+          console.error(
+            `❌ [Device: ${device || 'default'}] SKIPPING ${exp.output.fileName} - parameters could not be applied`
+          );
+          continue;
         }
 
         // 2. Setup Specific Methods (if defined)
