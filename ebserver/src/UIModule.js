@@ -177,6 +177,16 @@ async function run(args, devices = [""]) {
             `${exp.env.packageName}.${exp.env.suffix}`
           );
 
+          // Pull the second, independent BatteryManager-based reading (written by the
+          // app under test itself, i.e. exp.env.packageName without the test suffix).
+          await adb.pullBatteryManagerApiReadings(
+            device,
+            exp.env.appName,
+            exp.output.fileName,
+            run,
+            exp.env.packageName
+          );
+
           // Clean battery stats for next run
           await adb.cleanBatteryStatus(device);
           console.log(`[Device: ${device || 'default'}] Run ${run} Done.`);

@@ -118,6 +118,12 @@ async function outputBatteryStatsTest(framework, currentTest, counter, packageNa
   await outputBatteryStatsTo("", framework, currentTest, counter, packageName);
 }
 
+// Android-only: BaseWriteTest.java's second BatteryManager-based reading has no iOS
+// equivalent yet, so this is a no-op to keep UIModule.js's shared flow working.
+async function pullBatteryManagerApiReadings(targetDevice, framework, currentTest, counter, packageName) {
+  return;
+}
+
 // Set by startUITest whenever it parses a USERENERGY_BATTERY_CSV block out of the
 // on-device test's stdout. Consumed by the poller's stop() once the run finishes.
 let lastBatteryCsv = null;
@@ -258,6 +264,7 @@ module.exports = {
   buildOutputDir,
   outputBatteryStatsTo,
   outputBatteryStatsTest,
+  pullBatteryManagerApiReadings,
   startBatteryPolling,
   checkPerfettoSupport,
   startPerfettoTrace,

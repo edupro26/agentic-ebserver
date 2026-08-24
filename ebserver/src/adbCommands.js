@@ -212,6 +212,30 @@ async function outputBatteryStatsTo(
   await runCommand(procstats, targetDevice, dir, fileName);
 }
 
+// Pulls the second, independent energy reading BaseWriteTest.java captures in-process
+// via the BatteryManager API (see its comment for why: cross-checking against this
+// same file's sysfs-based startBatteryPolling). The on-device file uses a fixed name
+// and gets overwritten every run, so it's pulled and renamed into the per-run output
+// dir immediately, then removed on-device so a failed pull next time can't silently
+// reuse stale data.
+async function pullBatteryManagerApiReadings(
+  targetDevice = "",
+  framework,
+  currentTest,
+  counter,
+  packageName
+) {
+  const dir = await buildOutputDir(targetDevice, framework, currentTest);
+  const remotePath = `/sdcard/Android/data/${packageName}/files/battery_manager_readings.csv`;
+  const localPath = `${dir}/batterymanager-api-${counter}.csv`;
+  try {
+    await exec(`adb ${getTarget(targetDevice)} pull ${remotePath} "${localPath}"`);
+    await exec(`adb ${getTarget(targetDevice)} shell rm -f ${remotePath}`);
+  } catch (error) {
+    console.log(`No BatteryManager API readings to pull from ${targetDevice} (ok if this run didn't produce any)`);
+  }
+}
+
 // Helper function to ensure a directory exists
 function createDirIfNotExists(fs, dir) {
   if (!fs.existsSync(dir)) {
@@ -420,6 +444,7 @@ module.exports = {
   buildOutputDir,
   outputBatteryStatsTo,
   outputBatteryStatsTest,
+  pullBatteryManagerApiReadings,
   startBatteryPolling,
   checkPerfettoSupport,
   startPerfettoTrace,
