@@ -218,6 +218,13 @@ async function outputBatteryStatsTo(
 // and gets overwritten every run, so it's pulled and renamed into the per-run output
 // dir immediately, then removed on-device so a failed pull next time can't silently
 // reuse stale data.
+//
+// Plain `adb pull` on /sdcard/Android/data/<pkg>/... fails on Android 11+: that path is
+// restricted at the FUSE layer so the adb shell user can no longer read another app's
+// external-files dir directly, even though it looks like ordinary external storage.
+// `run-as <pkg>` switches to the (debuggable) app's own UID first, which always has
+// full access to its own files, then `cat` streams the bytes back over the adb
+// connection for the host shell to redirect into a local file.
 async function pullBatteryManagerApiReadings(
   targetDevice = "",
   framework,
@@ -229,10 +236,17 @@ async function pullBatteryManagerApiReadings(
   const remotePath = `/sdcard/Android/data/${packageName}/files/battery_manager_readings.csv`;
   const localPath = `${dir}/batterymanager-api-${counter}.csv`;
   try {
-    await exec(`adb ${getTarget(targetDevice)} pull ${remotePath} "${localPath}"`);
-    await exec(`adb ${getTarget(targetDevice)} shell rm -f ${remotePath}`);
+    await exec(`adb ${getTarget(targetDevice)} shell run-as ${packageName} cat ${remotePath} > "${localPath}"`);
+    await exec(`adb ${getTarget(targetDevice)} shell run-as ${packageName} rm -f ${remotePath}`);
   } catch (error) {
     console.log(`No BatteryManager API readings to pull from ${targetDevice} (ok if this run didn't produce any)`);
+    // The `>` redirect creates the local file before `cat` can fail, so clean up the
+    // resulting empty stub rather than leaving a misleading 0-byte CSV behind.
+    try {
+      if (fs.existsSync(localPath) && fs.statSync(localPath).size === 0) {
+        fs.unlinkSync(localPath);
+      }
+    } catch (_) {}
   }
 }
 
