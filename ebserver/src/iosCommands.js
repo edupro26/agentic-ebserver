@@ -194,35 +194,40 @@ async function startBatteryPolling(targetDevice = "") {
 // different string than the identifier devicectl/`-destination id=...` uses for the
 // same physical device. Bridged via the human-readable device name, which matches in
 // both tools.
-let xctraceDeviceIdCache = {};
+// The devicectl-id -> device-name mapping is safe to cache (stable for the life of a
+// process), but whether that name currently appears in xctrace's *online* device list
+// is deliberately re-checked fresh on every call, not cached. Confirmed this matters
+// live: the Wi-Fi debug tunnel dropped mid-campaign earlier in this project's use, and
+// a cached "reachable" answer would have kept every subsequent startPowerTrace call
+// silently burning its full retry budget against an unreachable device for the rest of
+// the run, with nothing surfaced beyond "no power trace captured" each time.
+let deviceNameCache = {};
 
 async function resolveXctraceDeviceId(targetDevice) {
-  if (xctraceDeviceIdCache[targetDevice] !== undefined) return xctraceDeviceIdCache[targetDevice];
   try {
-    const tmpJsonPath = path.join(os.tmpdir(), `devicectl-name-${Date.now()}.json`);
-    await exec(`xcrun devicectl list devices --json-output "${tmpJsonPath}"`);
-    const data = JSON.parse(fs.readFileSync(tmpJsonPath, "utf8"));
-    fs.unlink(tmpJsonPath, () => {});
-    const devices = (data.result && data.result.devices) || [];
-    const match = devices.find((d) => d.identifier === targetDevice);
-    const deviceName = match?.deviceProperties?.name;
-    if (!deviceName) {
-      xctraceDeviceIdCache[targetDevice] = null;
-      return null;
+    let deviceName = deviceNameCache[targetDevice];
+    if (deviceName === undefined) {
+      const tmpJsonPath = path.join(os.tmpdir(), `devicectl-name-${Date.now()}.json`);
+      await exec(`xcrun devicectl list devices --json-output "${tmpJsonPath}"`);
+      const data = JSON.parse(fs.readFileSync(tmpJsonPath, "utf8"));
+      fs.unlink(tmpJsonPath, () => {});
+      const devices = (data.result && data.result.devices) || [];
+      const match = devices.find((d) => d.identifier === targetDevice);
+      deviceName = match?.deviceProperties?.name || null;
+      deviceNameCache[targetDevice] = deviceName;
     }
+    if (!deviceName) return null;
 
     const { stdout } = await exec(`xcrun xctrace list devices`);
     // Only the "== Devices ==" section (before "Devices Offline"/"Simulators") is
-    // actually reachable for recording.
+    // actually reachable for recording - re-derived fresh every call (see above).
     const onlineSection = stdout.split(/==\s*Devices Offline\s*==/)[0];
     const escaped = deviceName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     // Format is "Name (osVersion) (UDID)" - two parenthetical groups, not one.
     const re = new RegExp(`${escaped}\\s*\\([^)]*\\)\\s*\\(([0-9A-Fa-f-]+)\\)`, "m");
     const m = onlineSection.match(re);
-    xctraceDeviceIdCache[targetDevice] = m ? m[1] : null;
-    return xctraceDeviceIdCache[targetDevice];
+    return m ? m[1] : null;
   } catch (_) {
-    xctraceDeviceIdCache[targetDevice] = null;
     return null;
   }
 }
@@ -245,9 +250,73 @@ const IOS_POWER_TRACE_PROCESS_NAME = {
   GoogleKeepTest: "MobileNotes",
 };
 
+// Apple's published spec for this exact device (iPad Air 11-inch, M4): "Built-in
+// 28.93-watt-hour rechargeable lithium-polymer battery" (apple.com/ipad-air/specs).
+// `power-usage` is a %-of-capacity drain *rate*, not a direct current/voltage reading
+// like Android's BatteryManager-based power_mw - this is what undoes that
+// normalization back into a real, comparable energy unit. Re-verify this constant if
+// the suite ever runs against a different iPad/iPhone model.
+const IOS_BATTERY_CAPACITY_WH = 28.93;
+
 async function checkPowerTraceSupport(targetDevice = "") {
   const xctraceId = await resolveXctraceDeviceId(targetDevice);
   return !!xctraceId;
+}
+
+// `power-usage` is a device-wide reading (SystemPowerLevel's own columns -
+// display-power, display-apl, display-brightness - are inherently system-wide, not
+// per-app; confirmed live that xctrace can only ever attach to the one process XCUITest
+// is actively driving anyway, so there was no way to test this by attaching elsewhere
+// mid-test). A raw total therefore mixes in whatever the OS/display cost while the app
+// happened to be in the foreground, which for a screen-on idle device turns out to be
+// most of it - confirmed live: idle (home screen, 100% brightness, nothing running)
+// measured ~20.6%/hr, vs. ~23.6%/hr for steady-state YouTube playback at the same
+// brightness - i.e. ~87% of the "video playback" reading is just screen-on baseline,
+// not video-specific. Measuring this once per process lifetime and reporting both the
+// raw and baseline-subtracted ("marginal") figures in every summary makes that visible
+// instead of silently folding it into every app's number.
+// `undefined` = not yet attempted; `null` = attempted once and failed (stays null,
+// deliberately not retried - see startPowerTrace); a number = the measured value.
+let cachedIdleBaselineWatts = undefined;
+
+async function measureIdleBaseline(targetDevice, durationSeconds = 30) {
+  const xctraceId = await resolveXctraceDeviceId(targetDevice);
+  if (!xctraceId) return null;
+
+  // Confirmed live: attaching to SpringBoard by its just-looked-up pid can still fail
+  // with "Cannot find process for provided pid" - a transient race, not a permanent
+  // condition (a fixed pid for a long-lived system process isn't "wrong" a moment
+  // later). This is a one-time, non-blocking measurement, so a few retries cost a
+  // negligible amount of extra time against the ~30s already budgeted for it.
+  const MAX_ATTEMPTS = 3;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const tracePath = path.join(os.tmpdir(), `userenergy_baseline_${Date.now()}.trace`);
+    try {
+      const { stdout: processesOut } = await exec(`xcrun devicectl device info processes --device "${targetDevice}"`);
+      // SpringBoard's pid, not its name - confirmed live that xctrace can fail to
+      // resolve "SpringBoard" by name (works fine by pid) depending on session state.
+      const match = processesOut.match(/^\s*(\d+)\s+\/System\/Library\/CoreServices\/SpringBoard\.app\/SpringBoard\s*$/m);
+      if (!match) continue;
+      const springboardPid = match[1];
+
+      await exec(
+        `xcrun xctrace record --template "Power Profiler" --device "${xctraceId}" --attach ${springboardPid} --output "${tracePath}" --time-limit ${durationSeconds}s`,
+        { maxBuffer: 1024 * 1024 * 50 }
+      );
+      const { stdout } = await exec(
+        `xcrun xctrace export --input "${tracePath}" --xpath '/trace-toc/run[@number="1"]/data/table[@schema="SystemPowerLevel"]'`,
+        { maxBuffer: 1024 * 1024 * 50 }
+      );
+      const rows = parseSystemPowerLevelXml(stdout);
+      if (rows.length < 2) continue;
+      return integratePowerTrace(rows, IOS_BATTERY_CAPACITY_WH).avgWatts;
+    } catch (error) {
+      console.log(`[iOS] Idle baseline attempt ${attempt}/${MAX_ATTEMPTS} failed: ${error.message}`);
+    } finally {
+      fs.rm(tracePath, { recursive: true, force: true }, () => {});
+    }
+  }
+  return null;
 }
 
 async function startPowerTrace(targetDevice = "", className = "") {
@@ -256,6 +325,32 @@ async function startPowerTrace(targetDevice = "", className = "") {
 
   const xctraceId = await resolveXctraceDeviceId(targetDevice);
   if (!xctraceId) return null;
+
+  // One-time per process lifetime (not per-run) - the device must be genuinely
+  // unplugged and otherwise idle for this to mean anything. Confirmed live this is a
+  // real failure mode, not theoretical: the established workflow is "start the CLI over
+  // USB to confirm the tunnel/build work, then unplug" - meaning the very first call
+  // here, exactly when this fires, usually happens while still on external power, which
+  // reads as ~0 W (no net drain) - see the "must be genuinely unplugged" note on
+  // IOS_BATTERY_CAPACITY_WH above. A real idle-but-unplugged iPad with the screen on
+  // measured ~5.9-6.0 W in every actual test tonight, so anything implausibly low is
+  // almost certainly "still plugged in," not a real reading - reject and retry on a
+  // later call instead of permanently caching a useless baseline for the whole campaign.
+  const MIN_PLAUSIBLE_IDLE_WATTS = 1.0;
+  if (cachedIdleBaselineWatts === undefined || (typeof cachedIdleBaselineWatts === "number" && cachedIdleBaselineWatts < MIN_PLAUSIBLE_IDLE_WATTS)) {
+    console.log(`[iOS] Measuring idle baseline power (~30s)...`);
+    const measured = await measureIdleBaseline(targetDevice);
+    if (measured !== null && measured < MIN_PLAUSIBLE_IDLE_WATTS) {
+      console.log(`[iOS] Idle baseline measured ${measured.toFixed(3)} W - implausibly low, device is likely still on external power. Not caching; will retry on a later run.`);
+    } else {
+      cachedIdleBaselineWatts = measured;
+      console.log(
+        cachedIdleBaselineWatts !== null
+          ? `[iOS] Idle baseline: ${cachedIdleBaselineWatts.toFixed(3)} W`
+          : `[iOS] Idle baseline measurement failed - power trace summaries will report raw totals only.`
+      );
+    }
+  }
 
   const stamp = Date.now();
   const tracePath = path.join(os.tmpdir(), `userenergy_powertrace_${stamp}.trace`);
@@ -317,7 +412,19 @@ async function stopAndPullPowerTrace(targetDevice = "", handle, dir, counter) {
     // insufficient wait after signaling leaves a .trace that `xctrace export` rejects
     // with "Document Missing Template Error").
     fs.writeFileSync(handle.sentinelPath, "");
-    const xctracePid = fs.existsSync(handle.pidPath) ? parseInt(fs.readFileSync(handle.pidPath, "utf8").trim(), 10) : null;
+    let xctracePid = fs.existsSync(handle.pidPath) ? parseInt(fs.readFileSync(handle.pidPath, "utf8").trim(), 10) : null;
+    // Defensive check against the (low-probability, but real) window where the pidfile
+    // holds a pid from an attempt that has already exited and been reaped, and the OS
+    // has since reused that same pid for an unrelated process - confirm it's still
+    // actually an xctrace/xcrun process before signaling it.
+    if (xctracePid) {
+      try {
+        const { stdout: comm } = await exec(`ps -p ${xctracePid} -o comm=`);
+        if (!/xctrace|xcrun/.test(comm)) xctracePid = null;
+      } catch (_) {
+        xctracePid = null; // ps failing means the pid no longer exists.
+      }
+    }
     if (xctracePid) {
       try { process.kill(xctracePid, "SIGINT"); } catch (_) {}
     } else {
@@ -340,11 +447,46 @@ async function stopAndPullPowerTrace(targetDevice = "", handle, dir, counter) {
     );
 
     const rows = parseSystemPowerLevelXml(stdout);
+    if (rows.length === 0) {
+      // Distinct from the "attach never succeeded" case above: a trace file *was*
+      // produced, but parsing it found no usable rows - most likely xctrace's internal
+      // export schema having changed under a future Xcode update (this parsing is
+      // regex-based against an undocumented, unversioned internal format). Surfaced
+      // loudly rather than silently writing a header-only CSV, since that failure mode
+      // would otherwise look identical to "ran fine, nothing to report."
+      console.log(`[iOS] WARNING: power trace for ${handle.className} produced a trace file but zero parseable rows - xctrace's export format may have changed. Trace kept at ${handle.tracePath} for inspection.`);
+      return;
+    }
+
     const csvLines = ["elapsed_seconds,power_usage_percent_per_hour"];
     for (const row of rows) {
       csvLines.push(`${row.elapsedSeconds.toFixed(3)},${row.powerUsage.toFixed(6)}`);
     }
     fs.writeFileSync(`${dir}/powertrace-${counter}.csv`, csvLines.join("\n") + "\n");
+
+    if (rows.length >= 2) {
+      const { totalJoules, avgWatts, durationSeconds, measuredCoveragePct } = integratePowerTrace(rows, IOS_BATTERY_CAPACITY_WH);
+      const summaryLines = [
+        `Duration:            ${durationSeconds.toFixed(1)}s`,
+        `Samples:             ${rows.length}`,
+        `Directly measured:   ${measuredCoveragePct.toFixed(1)}% of duration (rest linearly interpolated across sampling gaps >${GAP_THRESHOLD_SECONDS}s - these occur while XCUITest is actively driving the screen, e.g. during setup)`,
+        `Average power:       ${avgWatts.toFixed(3)} W`,
+        `Total energy:        ${totalJoules.toFixed(2)} J`,
+      ];
+      if (typeof cachedIdleBaselineWatts === "number") {
+        const marginalWatts = avgWatts - cachedIdleBaselineWatts;
+        summaryLines.push(
+          ``,
+          `Idle baseline:       ${cachedIdleBaselineWatts.toFixed(3)} W (device idle, screen on, measured once at campaign start)`,
+          `Marginal power:      ${marginalWatts.toFixed(3)} W (average minus idle baseline - NOTE: this is still device-wide, not attributed to this app specifically; see IOS_POWER_TRACE_PROCESS_NAME's comment)`,
+          `Marginal energy:     ${(marginalWatts * durationSeconds).toFixed(2)} J`
+        );
+      } else {
+        summaryLines.push(``, `(no idle baseline available for this run - raw totals only)`);
+      }
+      summaryLines.push(``, `(derived from the %/hour drain rate x ${IOS_BATTERY_CAPACITY_WH} Wh rated capacity - see IOS_BATTERY_CAPACITY_WH in iosCommands.js)`);
+      fs.writeFileSync(`${dir}/powertrace-summary-${counter}.txt`, summaryLines.join("\n") + "\n");
+    }
   } catch (error) {
     console.log(`[iOS] Error pulling power trace for ${handle.className}: ${error.message}`);
   } finally {
@@ -361,6 +503,38 @@ async function stopAndPullPowerTrace(targetDevice = "", handle, dir, counter) {
 // same %/hr across several consecutive rows, and those rows carry `ref=` instead of
 // their own `id=`/value) - this resolves those references rather than misreading them
 // as zero/missing.
+// Same underlying formula Android's own analysis notebook (ebserver/script.ipynb) uses
+// for its final cross-platform comparison metric - convert_mah_to_joules(mah, volts) =
+// mah * volts * 3.6 - which is arithmetically identical to Energy_Wh * 3600 (both just
+// express the same energy via different but equivalent source units: charge x voltage,
+// vs. fraction of rated capacity). Trapezoidal integration of the %/hr rate over the
+// samples' actual elapsed-time gaps (not an assumed fixed interval) turns the rate
+// series back into that Wh figure before applying the same x3600 step.
+// Samples land roughly 1s apart during clean/gapless stretches (confirmed live); a gap
+// meaningfully wider than that is treated as "interpolated, not directly measured" for
+// the coverage figure below. This threshold doesn't change what gets integrated (every
+// gap is still linearly interpolated the same way, since some estimate beats none) -
+// it only reports how much of the total is a direct reading vs. a guess across a gap,
+// so a run with heavy interpolation can be told apart from a cleanly-sampled one.
+const GAP_THRESHOLD_SECONDS = 2.0;
+
+function integratePowerTrace(rows, capacityWh) {
+  let totalWh = 0;
+  let gapSeconds = 0;
+  for (let i = 1; i < rows.length; i++) {
+    const dt = rows[i].elapsedSeconds - rows[i - 1].elapsedSeconds;
+    const dtHours = dt / 3600;
+    const avgRatePercentPerHour = (rows[i].powerUsage + rows[i - 1].powerUsage) / 2;
+    totalWh += (avgRatePercentPerHour / 100) * capacityWh * dtHours;
+    if (dt > GAP_THRESHOLD_SECONDS) gapSeconds += dt;
+  }
+  const durationSeconds = rows[rows.length - 1].elapsedSeconds - rows[0].elapsedSeconds;
+  const totalJoules = totalWh * 3600;
+  const avgWatts = durationSeconds > 0 ? totalJoules / durationSeconds : 0;
+  const measuredCoveragePct = durationSeconds > 0 ? 100 * (1 - gapSeconds / durationSeconds) : 100;
+  return { totalJoules, avgWatts, durationSeconds, measuredCoveragePct };
+}
+
 function parseSystemPowerLevelXml(xml) {
   const values = {}; // id -> number
   const rows = [];
@@ -493,17 +667,23 @@ const IOS_CLASS_NAME_OVERRIDES = {
   GoogleKeepTest: 'NotesUITest',
 };
 
+// Android's Util#setupGeneralParameters/#resetDefaultValues (Util.java) have a real iOS
+// counterpart now (brightness/theme/saving - see SetGeneralParametersUITest.swift), so
+// "Util" is routed there instead of being skipped ("setupGeneralParameters"/
+// "resetDefaultValues" both translate cleanly via toIOSMethodName's generic rule).
+// "UtilManual" has no iOS equivalent and stays a no-op.
 async function startUITest(targetDevice, className, methodName, packageName, suffix, setupArgsString = "") {
   try {
-    // If it's a utility call from Util or UtilManual (Android specific), skip it on iOS
-    if (className === "Util" || className === "UtilManual") {
+    if (className === "UtilManual") {
         console.log(`[iOS] Skipping Android specific utility setup: ${methodName}`);
         return;
     }
 
-    const iosClassName = className.includes("UITest")
-      ? className
-      : (IOS_CLASS_NAME_OVERRIDES[className] || className.replace("Test", "UITest"));
+    const iosClassName = className === "Util"
+      ? "SetGeneralParametersUITest"
+      : className.includes("UITest")
+        ? className
+        : (IOS_CLASS_NAME_OVERRIDES[className] || className.replace("Test", "UITest"));
     const iosMethodName = toIOSMethodName(methodName);
     const envPrefix = buildEnvPrefix(setupArgsString);
 

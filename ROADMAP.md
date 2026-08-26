@@ -64,8 +64,50 @@ battery saver, refresh rate. Consider adding:
 - [ ] **Bluetooth on/off** (e.g. connected earbuds changing the audio route)
 - [ ] **Location Services / GPS on vs. off**
 - [ ] **Background App Refresh on/off** (iOS) / background data restrictions (Android)
-- [ ] **Low Power Mode / Battery Saver** toggle during active use (not just idle)
-- [ ] **Auto-brightness vs. fixed brightness**
+- [x] **Low Power Mode / Battery Saver** — iOS has no public app-facing setter (unlike
+      brightness), so `SetGeneralParametersUITest.swift` drives the real Settings app
+      directly (toggle identifier `LOW_POWER_MODE_IDENTIFIER_SWITCH`, only flips - reads
+      current state first). Confirmed live and verified visually (yellow status-bar
+      battery icon). **Real constraint discovered live**: enabling Low Power Mode forces
+      Auto-Lock to 2 minutes and makes that setting `Disabled` in Settings - there is no
+      way to keep "Never" while this condition is active. Every current experiment
+      duration (≤60s) is safely under that, but any future test with a longer
+      passive/no-touch window under the Low Power Mode condition specifically would lock
+      the device mid-run. **Now a real automated experimental condition** (`saving`
+      on/off), wired into `Util#setupGeneralParameters`/`#resetDefaultValues` via
+      `iosCommands.js` and included in iOS's general-parameter combinatorics
+      (`UIModule.js`) - no longer a one-off manual utility.
+- [x] **Theme (Light/Dark)** — same situation as Low Power Mode: no public setter, so
+      `SetGeneralParametersUITest.swift` drives Settings > Display & Brightness directly
+      (option identifiers `DBSDeviceAppearanceOptionLight`/`DBSDeviceAppearanceOptionDark`).
+      Also explicitly disables the "Automatic" (schedule-based, e.g. "Light Until
+      Sunset") switch first - confirmed live it defaults on and would otherwise silently
+      override the selection later in a long campaign. **Now a real automated
+      experimental condition** (`theme` light/dark), same wiring as above.
+- [x] **Fixed brightness** — `UIScreen.main.brightness` *is* a public, app-settable
+      property (unlike theme/LPM), so the actual set still happens in `ContentView.swift`
+      (`SetBrightnessButton`/`BRIGHTNESS` env var), same pattern as the Flashlight
+      control; `SetGeneralParametersUITest.swift` launches the main app and taps that
+      button on its behalf. Confirmed live, including visually (asked the user to
+      confirm the actual backlight dimmed, since a screenshot only captures rendered
+      content, not physical brightness). This is a big deal, not a minor knob: idle
+      baseline at 100% brightness measured ~5.9-6.0 W, ~87% of the total during "active"
+      YouTube playback - screen brightness being uncontrolled/unverified between sessions
+      would have been a large, silent confound. **Now a real automated experimental
+      condition** (`brightness` zero/half/full, mapped to Android's exact 0/127/255
+      scale converted to iOS's 0.0-1.0 range), same wiring as above.
+- [ ] **Auto-brightness vs. fixed brightness**: `SetGeneralParametersUITest.swift` only
+      sets an instantaneous level - it doesn't check or disable the auto-brightness/True
+      Tone "adapt to ambient light" setting (seen enabled in Settings > Display &
+      Brightness), which could still silently drift the level mid-campaign the same way
+      Auto theme switching could. Not yet addressed.
+- [ ] **iOS `resetDefaultValues` is an approximation, not a true reset**: Android deletes
+      the underlying settings keys (`screen_brightness`, `ui_night_mode`, `low_power`) so
+      the OS falls back to its own built-in defaults. iOS exposes no equivalent - there is
+      no "delete brightness" call - so `SetGeneralParametersUITest.swift` instead pins a
+      fixed stand-in state (brightness full, theme's "Automatic" schedule re-enabled,
+      Low Power Mode off) between experiments. Reasonable, but worth flagging as a
+      documented platform difference rather than genuine parity.
 - [ ] **VPN on/off**
 - [ ] **Push notifications enabled/disabled** during the test window
 - [ ] **Volume level** (audio/haptic feedback intensity)

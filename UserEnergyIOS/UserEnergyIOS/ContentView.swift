@@ -11,6 +11,7 @@ import AVFoundation
 
 struct ContentView: View {
     @State private var torchStatus: String = "Torch: unknown"
+    @State private var brightnessStatus: String = "Brightness: unknown"
 
     var body: some View {
         VStack {
@@ -36,6 +37,14 @@ struct ContentView: View {
 
             Text(torchStatus)
                 .accessibilityIdentifier("TorchStatusLabel")
+
+            Button("Set Brightness") {
+                setBrightnessFromEnvironment()
+            }
+            .accessibilityIdentifier("SetBrightnessButton")
+
+            Text(brightnessStatus)
+                .accessibilityIdentifier("BrightnessStatusLabel")
         }
         .padding()
     }
@@ -81,6 +90,23 @@ struct ContentView: View {
                 applyTorch(level: level)
             }
         }
+    }
+
+    // UIScreen.main.brightness is settable by any app (no special entitlement/permission)
+    // and, unlike the torch, the change is system-wide and persists after this app
+    // backgrounds - unlike Android, iOS exposes no equivalent of `settings put system
+    // screen_brightness` from the host side (devicectl/xctrace have no such capability),
+    // so controlling it at all has to go through the app itself, the same reason
+    // OPEN_URL/FLASHPOWER live here instead of in the UI test target.
+    private func setBrightnessFromEnvironment() {
+        guard let raw = ProcessInfo.processInfo.environment["BRIGHTNESS"],
+              let value = Double(raw) else {
+            brightnessStatus = "Brightness: no/invalid BRIGHTNESS env var"
+            return
+        }
+        let clamped = min(max(value, 0.0), 1.0)
+        UIScreen.main.brightness = clamped
+        brightnessStatus = "Brightness: set to \(clamped)"
     }
 
     private func applyTorch(level: Float?) {

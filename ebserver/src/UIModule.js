@@ -357,6 +357,17 @@ async function run(args, devices = [""]) {
   }
 }
 
+// Which general_parameters keys iOS has a real implementation for, and - for keys where
+// only a subset of values is safe to apply - which option keys are allowed. `null` means
+// every value config.json defines for that key is fine. See SetGeneralParametersUITest.swift
+// for the airplane-mode-must-stay-off rationale.
+const IOS_GENERAL_PARAM_ALLOWED_VALUES = {
+  brightness: null,
+  theme: null,
+  saving: null,
+  airplane: ["off"],
+};
+
 /**
  * Reads config.json and returns an array of experiment objects
  */
@@ -419,16 +430,33 @@ function generateExperimentsQueue(isIOS = false) {
   for (const test of tests) {
     const { class_name, short_form, skip_general, functions, setup_methods, measure_package } = test;
 
-    // Handle skip_general logic. On iOS, `Util#setupGeneralParameters` is a deliberate
-    // no-op (startUITest short-circuits on className "Util") because brightness/theme/
-    // airplane/saving/refresh aren't wired up on the iOS side yet. Expanding the full
-    // general-parameter combinatorics there wouldn't just be wasted runs - every one of
-    // those 72 combinations would produce a real experiment folder mislabeled with a
-    // condition (e.g. "brightness-zero") that was never actually applied. So on iOS every
-    // test collapses to zero general-parameter variation, same as if `skip_general` listed
-    // every key - Android is unaffected since this only fires when isIOS is true.
-    const generalParams = isIOS ? {} : { ...general_parameters };
-    if (!isIOS && skip_general) {
+    // Handle skip_general logic. Brightness/theme/saving are fully wired up on the iOS side
+    // (see SetGeneralParametersUITest.swift) and vary freely. Airplane mode is wired up too,
+    // but restricted to "off" only - toggling it "on" during a real (unplugged, wireless
+    // XCUITest) campaign run would kill the Wi-Fi connection the test runner itself depends
+    // on, stranding the device with no way for a later invocation to reach it and turn it
+    // back off. It's still applied and verified every run (not skipped), just never varied.
+    // Refresh rate has no iOS implementation at all: this device (iPad Air M4) has a fixed
+    // 60Hz display, not ProMotion, so there is no user-facing setting to control regardless.
+    // Including an unimplemented axis in iOS's combinatorics would produce real experiment
+    // folders mislabeled with a condition (e.g. "refresh-fps_120") that was never applied.
+    // skip_general itself applies to both platforms uniformly: a test that declares it (e.g.
+    // FlashlightTest skipping all five) gets that respected on iOS too, not just Android.
+    const generalParams = isIOS
+      ? Object.fromEntries(
+          Object.entries(general_parameters)
+            .filter(([key]) => IOS_GENERAL_PARAM_ALLOWED_VALUES.hasOwnProperty(key))
+            .map(([key, options]) => {
+              const allowedValues = IOS_GENERAL_PARAM_ALLOWED_VALUES[key];
+              if (!allowedValues) return [key, options];
+              return [
+                key,
+                Object.fromEntries(Object.entries(options).filter(([optionKey]) => allowedValues.includes(optionKey))),
+              ];
+            })
+        )
+      : { ...general_parameters };
+    if (skip_general) {
       skip_general.forEach((skipParam) => {
         delete generalParams[skipParam.command];
       });
