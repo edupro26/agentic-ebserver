@@ -17,15 +17,18 @@ class SignalUITest: BaseWriteTest {
         app.launch()
         
         Thread.sleep(forTimeInterval: automationDelay)
-        
-        // `.cells.firstMatch` can match a zero-height header/separator cell instead of a
-        // real chat row (confirmed on WhatsApp's identical chat-list structure), so filter
-        // for actual height.
-        guard let firstChat = app.cells.allElementsBoundByIndex.first(where: { $0.frame.height > 0 }) else {
-            XCTFail("Could not find the first chat.")
+
+        // The top-of-list chat is NOT reliably the self-chat: on a device with other real
+        // conversations present, the most-recent/pinned chat can be anyone (confirmed as a
+        // real bug on WhatsApp's identical chat-list structure). Signal's self-chat is
+        // always labeled "Note to Self", so target that explicitly instead of trusting
+        // list order.
+        let noteToSelf = app.staticTexts["Note to Self"]
+        guard noteToSelf.waitForExistence(timeout: 3.0) else {
+            XCTFail("Could not find the 'Note to Self' chat entry.")
             return
         }
-        firstChat.tap()
+        noteToSelf.tap()
 
         Thread.sleep(forTimeInterval: 1.0)
 

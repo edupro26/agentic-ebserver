@@ -37,7 +37,19 @@ class FlashlightUITest: BaseWriteTest {
         } else {
             onButton.tap()
             acceptCameraPermissionAlertIfPresent(app: app)
-            Thread.sleep(forTimeInterval: durationSeconds)
+            Thread.sleep(forTimeInterval: 1.0)
+
+            // VERIFY: "test passed" alone doesn't confirm the hardware actually responded
+            // (e.g. no iPad model has a rear flash unit) — read the on-screen status text
+            // and attach a screenshot so this is checked, not assumed.
+            let status = app.staticTexts["TorchStatusLabel"]
+            print("USERENERGY_VERIFY_TORCH_STATUS='\(status.exists ? status.label : "label not found")'")
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.lifetime = .keepAlways
+            attachment.name = "torch_status"
+            add(attachment)
+
+            Thread.sleep(forTimeInterval: durationSeconds - 1.0)
             offButton.tap()
         }
 

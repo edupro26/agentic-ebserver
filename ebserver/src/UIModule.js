@@ -17,6 +17,14 @@ async function run(args, devices = [""]) {
     const isIOS = args.includes('--ios');
     const adb = isIOS ? iosCommands : adbCommands;
 
+    // iOS-only rep count override, e.g. `--reps 3` for a bounded first real pass instead of
+    // committing to config.json's exec_start/exec_end (shared with Android - changing that
+    // directly would also change Android's rep count on its own campaigns).
+    const repsIdx = args.indexOf('--reps');
+    const repsOverride = isIOS && repsIdx !== -1 && args.length > repsIdx + 1
+      ? parseInt(args[repsIdx + 1], 10)
+      : null;
+
     // Setup graceful exit
     process.on('SIGINT', async () => {
       console.log("\n[SIGINT] Interrupted by user. Cleaning up...");
@@ -54,11 +62,18 @@ async function run(args, devices = [""]) {
     } else {
       console.log(`\n'${QUEUE_FILENAME}' not found. Generating from config...`);
       try {
-          experimentsQueue = generateExperimentsQueue();
+          experimentsQueue = generateExperimentsQueue(isIOS);
           console.log(`Generation complete.`);
       } catch (err) {
           console.log("Error generating queue:", err);
           throw err;
+      }
+
+      if (repsOverride) {
+        experimentsQueue.forEach((e) => {
+          e.execution.runRange = { start: 1, end: repsOverride };
+        });
+        console.log(`>> --reps override: running ${repsOverride} rep(s) per experiment instead of config.json's default.`);
       }
 
       fs.writeFileSync(QUEUE_FILENAME, JSON.stringify(experimentsQueue, null, 2), "utf8");
@@ -71,15 +86,26 @@ async function run(args, devices = [""]) {
     // Iterate through the loaded queue and run ADB commands
     // ============================================================
 
-    const totalExperiments = experimentsQueue.length;
-
     async function worker(device) {
       let completedCount = 0;
-      const perfettoSupported = await adb.checkPerfettoSupport(device);
-      console.log(`[Device: ${device || 'default'}] Perfetto power rails: ${perfettoSupported ? 'supported' : 'not supported'}`);
+      const powerTraceSupported = await adb.checkPowerTraceSupport(device);
+      console.log(`[Device: ${device || 'default'}] Power trace: ${powerTraceSupported ? 'supported' : 'not supported'}`);
 
-      for (let i = 0; i < experimentsQueue.length; i++) {
-        const exp = experimentsQueue[i];
+      // No iPad model has a rear camera flash, so FlashlightTest can't produce meaningful
+      // data there (confirmed live - the torch button does nothing on an iPad). The queue
+      // is shared across every device in a multi-device run, so this filters per-device
+      // rather than globally, in case a future run mixes an iPad with a flash-capable
+      // iPhone/Android device.
+      const skipFlashlight = isIOS && (await iosCommands.isIPad(device));
+      if (skipFlashlight) {
+        console.log(`[Device: ${device || 'default'}] Detected iPad - skipping FlashlightTest (no rear flash hardware).`);
+      }
+      const deviceQueue = skipFlashlight
+        ? experimentsQueue.filter((e) => e.execution.className !== "FlashlightTest")
+        : experimentsQueue;
+
+      for (let i = 0; i < deviceQueue.length; i++) {
+        const exp = deviceQueue[i];
 
         console.log(`\n=======================================================`);
         console.log(`[Device: ${device || 'default'}] EXPERIMENT RUNNING...`);
@@ -91,6 +117,25 @@ async function run(args, devices = [""]) {
         // An emulator's battery never actually drains, and the `unplug` override below
         // pins it wherever it was, so this loop would never exit on an AVD.
         const isEmulator = (device || "").startsWith("emulator-");
+
+        // iOS has no on-demand battery query (see getBatteryLevel's comment) and no Meross
+        // plug to physically re-enable charging - `batteryLevel` only ever updates when a
+        // test finishes and its on-device CSV gets parsed, which cannot happen while paused.
+        // The generic "wait here polling every 60s until 95%" loop below would therefore
+        // spin forever, forever logging the same frozen number. So on iOS, stop the queue
+        // outright at the threshold instead. Note this does not checkpoint progress: the
+        // queue file has no notion of "already completed", so re-running the CLI later
+        // (once the device is charged) re-executes the whole queue from the start rather
+        // than resuming - wasted time, but not unsafe, since each rerun's output simply
+        // overwrites the same run-numbered files with fresh data.
+        if (!isEmulator && isIOS && batteryLevel < 25) {
+          console.log(
+            `[Device: ${device || 'default'}] Battery is at ${batteryLevel}%. Stopping experiments here ` +
+            `(no automated charge control on iOS) - charge the device and re-run the CLI to continue.`
+          );
+          return;
+        }
+
         if (!isEmulator && batteryLevel < 25) {
           console.log(`[Device: ${device || 'default'}] Battery is at ${batteryLevel}%. Pausing experiments to charge...`);
           if (useMeross) {
@@ -206,9 +251,9 @@ async function run(args, devices = [""]) {
 
           // Start measurement sources before the test
           const batteryPoller = await adb.startBatteryPolling(device);
-          let perfettoPid = null;
-          if (perfettoSupported) {
-            perfettoPid = await adb.startPerfettoTrace(device);
+          let powerTraceHandle = null;
+          if (powerTraceSupported) {
+            powerTraceHandle = await adb.startPowerTrace(device, exp.execution.className);
           }
 
           // Run the specific test function
@@ -222,8 +267,8 @@ async function run(args, devices = [""]) {
           );
 
           // Stop measurement sources after the test
-          if (perfettoSupported) {
-            await adb.stopAndPullPerfettoTrace(device, perfettoPid, outputDir, run);
+          if (powerTraceSupported) {
+            await adb.stopAndPullPowerTrace(device, powerTraceHandle, outputDir, run);
           }
           await batteryPoller.stop(outputDir, run);
 
@@ -282,7 +327,7 @@ async function run(args, devices = [""]) {
         );
 
         completedCount++;
-        console.log(`[Device: ${device || 'default'}] Completed ${completedCount}/${totalExperiments}`);
+        console.log(`[Device: ${device || 'default'}] Completed ${completedCount}/${deviceQueue.length}`);
       }
     }
 
@@ -315,7 +360,7 @@ async function run(args, devices = [""]) {
 /**
  * Reads config.json and returns an array of experiment objects
  */
-function generateExperimentsQueue() {
+function generateExperimentsQueue(isIOS = false) {
   const configFilePath = path.join(__dirname, "configUI/config.json");
   const configFileContent = fs.readFileSync(configFilePath, "utf8");
   const rawConfig = JSON.parse(configFileContent);
@@ -374,9 +419,16 @@ function generateExperimentsQueue() {
   for (const test of tests) {
     const { class_name, short_form, skip_general, functions, setup_methods, measure_package } = test;
 
-    // Handle skip_general logic
-    const generalParams = { ...general_parameters };
-    if (skip_general) {
+    // Handle skip_general logic. On iOS, `Util#setupGeneralParameters` is a deliberate
+    // no-op (startUITest short-circuits on className "Util") because brightness/theme/
+    // airplane/saving/refresh aren't wired up on the iOS side yet. Expanding the full
+    // general-parameter combinatorics there wouldn't just be wasted runs - every one of
+    // those 72 combinations would produce a real experiment folder mislabeled with a
+    // condition (e.g. "brightness-zero") that was never actually applied. So on iOS every
+    // test collapses to zero general-parameter variation, same as if `skip_general` listed
+    // every key - Android is unaffected since this only fires when isIOS is true.
+    const generalParams = isIOS ? {} : { ...general_parameters };
+    if (!isIOS && skip_general) {
       skip_general.forEach((skipParam) => {
         delete generalParams[skipParam.command];
       });

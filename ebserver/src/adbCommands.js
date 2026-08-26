@@ -489,7 +489,9 @@ const PERFETTO_CONFIG = [
   "}",
 ].join("\n");
 
-async function checkPerfettoSupport(targetDevice = "") {
+// Generic power-trace interface (shared with iosCommands.js's xctrace-based
+// implementation) - Android's is backed by Perfetto specifically.
+async function checkPowerTraceSupport(targetDevice = "") {
   try {
     // ODPM (On-Device Power Monitor) power rail tracing is available on Pixel devices with Tensor chips
     const { stdout } = await exec(
@@ -501,7 +503,7 @@ async function checkPerfettoSupport(targetDevice = "") {
   }
 }
 
-async function startPerfettoTrace(targetDevice = "") {
+async function startPowerTrace(targetDevice = "") {
   try {
     // os.tmpdir() rather than a hardcoded /tmp, which is not a valid path on Windows.
     const tmpPath = path.join(os.tmpdir(), `userenergy_perfetto_${Date.now()}.pbtx`);
@@ -521,7 +523,7 @@ async function startPerfettoTrace(targetDevice = "") {
   }
 }
 
-async function stopAndPullPerfettoTrace(targetDevice = "", pid, dir, counter) {
+async function stopAndPullPowerTrace(targetDevice = "", pid, dir, counter) {
   if (!pid) return;
   try {
     await exec(
@@ -578,9 +580,9 @@ module.exports = {
   outputBatteryStatsTest,
   pullBatteryManagerApiReadings,
   startBatteryPolling,
-  checkPerfettoSupport,
-  startPerfettoTrace,
-  stopAndPullPerfettoTrace,
+  checkPowerTraceSupport,
+  startPowerTrace,
+  stopAndPullPowerTrace,
   done,
   startUITest,
   connectWifi,

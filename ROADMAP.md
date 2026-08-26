@@ -12,7 +12,7 @@ explore next. Items are checkboxes so this can be maintained as a living TODO li
 | TikTok | ✅ | ✅ | Scroll, pause/resume |
 | WhatsApp | ✅ | ✅ | Sends to self-chat |
 | Signal | ✅ | ✅ | Sends to "Note to Self" |
-| Telegram | ✅ | ⏭️ blocked | Not installed on the iPhone; revisit later |
+| Telegram | ✅ | ⚠️ iPad-only | Sends to "Saved Messages"; verified working on iPad only — see known gaps |
 | Google Keep / Notes | ✅ (Keep) | ✅ (Apple Notes, substituted) | Keep unavailable on this device's App Store region |
 | Flashlight | ✅ | ✅ | iOS needed in-app torch control + explicit camera permission request |
 
@@ -77,7 +77,63 @@ battery saver, refresh rate. Consider adding:
 
 ## 4. Known gaps / parity notes
 
-- [ ] Telegram: revisit once installed
+- [ ] **iOS Telegram: Settings-tab tap is iPad-only, will likely break on iPhone.** Telegram's
+      tab bar (Contacts/Calls/Chats/Settings) exposes no accessibility labels or identifiers on
+      this build, so `TelegramUITest.swift` reaches Settings by tapping a hardcoded normalized
+      coordinate (`dx: 0.237, dy: 0.950`). That fraction is anchored to the width of iPad's
+      split-view sidebar (320pt of an 820pt-wide app frame) — iPhone has no sidebar and lays the
+      tab bar across the full screen width, so the same fraction will land on the wrong spot.
+      **Must be re-verified and recalibrated live on iPhone before trusting Telegram there.**
+      The rest of that file (targeting "Saved Messages" by label, and picking the composer via
+      `.isHittable`) is device-agnostic and should be fine as-is.
+- [ ] **iOS TikTok: the 60s/12-scroll experiment (`autoscroll_interval_ms=5000`) fails
+      reproducibly (6/6 attempts on the iPad).** Confirmed via an isolated instrumented run: the
+      first `swipeUp()` succeeds (screenshot captured normally), but the very next app query
+      ("Find the Application 'com.zhiliaoapp.musically'") hangs and never recovers, timing out
+      after ~135s every time. Live observation (checked the device screen mid-hang) shows it is
+      **not** an ad/interstitial covering the screen as originally guessed — the *same* video
+      frame is just frozen in place, unresponsive to further input. This points at TikTok's own
+      UI/accessibility server briefly hanging (likely a buffering/decode hiccup under sustained
+      load) rather than new content blocking automation. Shorter durations (15s/30s, fewer
+      scrolls) don't hit this, presumably from less exposure. No fix attempted. Accepted as a
+      known gap; all other 22 of 23 experiments in this session's iPad campaign have valid data.
+- [x] **iOS energy measurement is now far more fine-grained than the public battery API.**
+      `UIDevice.batteryLevel` only reports in 5% steps on this hardware (an OS-level privacy
+      mitigation on modern iOS, not something pollable around) - most 15-140s runs showed a flat
+      0% delta regardless of condition. `iosCommands.js`'s `checkPowerTraceSupport` /
+      `startPowerTrace` / `stopAndPullPowerTrace` (the same generic hook shape Android's Perfetto
+      trace uses - see `UIModule.js`) now drive `xcrun xctrace record --template "Power Profiler"`
+      instead, reading the device's real power-management telemetry. Confirmed live: real,
+      continuously-varying `%/hour` drain-rate samples at ~1Hz with full floating-point precision,
+      written to `powertrace-<run>.csv` alongside the existing battery CSV. Two hard requirements,
+      both confirmed live rather than assumed:
+      - **The device must be genuinely unplugged.** `battery_state: full`/`charging` masks the
+        signal to a flat ~0.0%/hr (external power reads as no net drain); `unplugged` shows the
+        real rate. Already required for valid measurement anyway, so no new constraint in practice.
+      - xctrace and XCUITest's automation session can't both be *established* at the same instant
+        (attaching a recording first makes a subsequent XCUITest launch fail with "Timed out while
+        enabling automation mode"), but once an XCUITest run is already in progress, attaching a
+        recording to its target app alongside it works fine - verified by running a full Instagram
+        scroll/like test to completion with a concurrent recording attached throughout. So
+        `startPowerTrace` is called right after `startUITest` kicks off (not before, unlike
+        Android's Perfetto trace) and internally retries the attach every second (the target app
+        doesn't exist yet the instant it's called) until the app appears or a ~3 minute safety cap
+        is hit.
+      - [ ] **Known gap**: `GoogleKeepTest`'s mapped process (`MobileNotes`, confirmed via
+        `devicectl device info processes` - its executable name differs from both its bundle id
+        and its "Notes" display name) is intermittently unreachable by xctrace even when devicectl
+        shows it running. Left mapped anyway since it works most of the time; `stopAndPullPowerTrace`
+        degrades gracefully (logs a message, no CSV) rather than failing the run when it doesn't.
+      - [ ] **Known limitation**: sampling isn't gapless while XCUITest is actively driving the
+        screen (setup/navigation contends with the recorder for the device) - a real multi-second
+        gap can appear during a test's setup phase. Confirmed reliably gapless once a test settles
+        into its passive "just play/scroll" measurement phase, which is what most cross-condition
+        comparisons will care about anyway.
+      - [ ] Not yet extended to apps needing continuous interaction *throughout* the whole
+        measurement window beyond the Instagram feasibility check (TikTok's scroll/pause loop)
+        with a device confirmed genuinely unplugged for a full real run - the mechanism is verified
+        sound (Instagram ran clean end-to-end while plugged in via a non-charging cable), but not
+        yet re-verified against TikTok's specific hang bug above or under true on-battery power.
 - [ ] `HIGH` / `MEDIUM` / `LOW` resolution tiers in iOS YouTube test are still untested best-effort (only `HIGHEST` was calibrated against live device feedback)
 - [ ] Decide whether Google Keep should be retried later (region/App Store availability) or if Notes stays the permanent substitute
 - [ ] Consider whether new use cases need their own `config.json` entries/short-forms, following the existing pattern in `CONFIGURATION_GUIDE.md`

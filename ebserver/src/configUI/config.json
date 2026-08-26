@@ -124,7 +124,55 @@
                     }
                 ]
             },
-            
+
+            {
+                "class_name": "SignalTest",
+                "short_form": "SIG",
+                "functions": [
+                    {
+                        "name": "sendmessage",
+                        "parameters": {
+                            "message": {
+                                "medium": { "command": "medium" },
+                                "short": { "command": "short" }
+                            }
+                        }
+                    }
+                ]
+            },
+
+            {
+                "class_name": "TelegramTest",
+                "short_form": "TG",
+                "functions": [
+                    {
+                        "name": "sendmessage",
+                        "parameters": {
+                            "message": {
+                                "medium": { "command": "medium" },
+                                "short": { "command": "short" }
+                            }
+                        }
+                    }
+                ]
+            },
+
+            {
+                "class_name": "GoogleKeepTest",
+                "short_form": "KEEP",
+                "functions": [
+                    {
+                        "name": "create_note",
+                        "parameters": {
+                            "message": {
+                                "medium": { "command": "medium" },
+                                "short": { "command": "short" }
+                            }
+                        }
+                    }
+                ]
+            },
+
             {
                 "class_name": "TikTokTest",
                 "short_form": "TT",

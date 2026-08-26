@@ -19,20 +19,27 @@ class WhatsAppUITest: BaseWriteTest {
         
         // Wait for app to settle
         Thread.sleep(forTimeInterval: automationDelay)
-        
-        // DEBUG: the naive `.cells.firstMatch` matched a zero-height cell (a header/
-        // separator, not an actual chat row) — dump the tree to find real chat rows.
-        print("USERENERGY_DEBUG_TREE_BEGIN")
-        print(app.debugDescription)
-        print("USERENERGY_DEBUG_TREE_END")
 
-        // Find the first chat cell with actual height (skips zero-height header/separator
-        // cells that `.cells.firstMatch` can otherwise match).
-        guard let firstChat = app.cells.allElementsBoundByIndex.first(where: { $0.frame.height > 0 }) else {
-            XCTFail("Could not find the first chat.")
+        // The top-of-list chat is NOT reliably the self-chat: on a device with no prior
+        // self-chat history (confirmed on iPad), the most-recent/pinned chat can be any
+        // real conversation (e.g. a family group), which must never receive an automated
+        // message. Instead, always go through New Chat -> the contact picker's own entry,
+        // which WhatsApp always labels with "Message yourself" regardless of chat history
+        // or device.
+        let newChatButton = app.buttons["NavigationBar_NewChatButton"]
+        guard newChatButton.waitForExistence(timeout: 3.0) else {
+            XCTFail("Could not find New Chat button.")
             return
         }
-        firstChat.tap()
+        newChatButton.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+
+        let selfChatCell = app.cells.matching(NSPredicate(format: "label CONTAINS[c] %@", "Message yourself")).firstMatch
+        guard selfChatCell.waitForExistence(timeout: 3.0) else {
+            XCTFail("Could not find the 'Message yourself' entry in the New Chat picker.")
+            return
+        }
+        selfChatCell.tap()
 
         // Wait for the chat to open
         Thread.sleep(forTimeInterval: 1.0)
@@ -48,21 +55,17 @@ class WhatsAppUITest: BaseWriteTest {
             return
         }
 
-        // Find the text field. It's usually a TextView or TextField.
-        // In iOS XCUITest, it might be textViews or textFields.
-        let messageField = app.textViews.firstMatch
-        if !messageField.exists {
-            // Fallback to textFields
-            let altMessageField = app.textFields.firstMatch
-            if altMessageField.exists {
-                // 50ms/char, matching Android's typeMessage() pace instead of an instant paste.
-                typeTextSlowly(messageType.rawValue, into: altMessageField)
-            } else {
-                XCTFail("Could not find message input field.")
-            }
-        } else {
-            typeTextSlowly(messageType.rawValue, into: messageField)
+        // `.textViews.firstMatch` is unreliable on iPad: the split-view sidebar's chat-list
+        // search bar ('TokenizedSearchBar_TextView') remains in the tree alongside the open
+        // chat and matches first, so typing landed in the search field instead of the
+        // message composer (confirmed live). WhatsApp's real composer always carries the
+        // identifier 'ChatBar_ComposerTextView' — target that explicitly.
+        let messageField = app.textViews["ChatBar_ComposerTextView"]
+        guard messageField.waitForExistence(timeout: 3.0) else {
+            XCTFail("Could not find message input field.")
+            return
         }
+        typeTextSlowly(messageType.rawValue, into: messageField)
         
         // Find and tap the Send button
         let sendButton = app.buttons["Send"].firstMatch

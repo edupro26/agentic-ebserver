@@ -36,6 +36,41 @@ class YouTubeUITest: BaseWriteTest {
         XCUIDevice.shared.orientation = .landscapeLeft
         Thread.sleep(forTimeInterval: 2.0)
 
+        // On iPad, landscape alone doesn't enter the fullscreen overlay player — it shows
+        // an embedded/windowed player with a related-videos sidebar instead (like the web
+        // layout). An explicit tap on the "Full screen" button is needed to reach the same
+        // overlay-controlled player iPhone auto-enters on rotation, so this button won't
+        // exist there; tap it only if present.
+        //
+        // Confirmed live (debug instrumentation + the user manually reproducing it): the
+        // button `.exists` right after rotation but `.isHittable` is false — YouTube's
+        // controls overlay (play/pause bar, fullscreen button, etc.) auto-hides shortly
+        // after the video starts, same as the settings/quality overlay handled by
+        // openAdvancedResolutionList below. Tapping the video area first reveals it, exactly
+        // the same reveal-loop pattern used there.
+        // Confirmed live: repeatedly tapping the video center to reveal controls is risky
+        // once the controls are already up, because the same center point is also the
+        // play/pause hitbox — extra taps past the first can toggle playback instead of just
+        // revealing the overlay, leaving the video paused for the rest of the run (reported
+        // live: "starts the video, pauses and resumes it for a while, then stays paused").
+        // So this only taps once, and — matching the exact same fix already used after
+        // seeking below (which has this identical side effect) — explicitly checks
+        // `id.player.pause.button`'s label afterwards and resumes if it shows "Play".
+        let fullscreenButton = app.buttons["id.player.watch.fullscreen.button"]
+        let center = videoPlayerCenter(app: app)
+        if !fullscreenButton.isHittable {
+            center.tap()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        if fullscreenButton.isHittable {
+            fullscreenButton.tap()
+            Thread.sleep(forTimeInterval: 3.0)
+        }
+        let playPauseAfterFullscreen = app.buttons["id.player.pause.button"]
+        if playPauseAfterFullscreen.exists && playPauseAfterFullscreen.label.lowercased() == "play" {
+            playPauseAfterFullscreen.tap()
+        }
+
         // 1. Set quality (best-effort, mirrors Android's setVideoQuality() which is also
         // wrapped in try/catch and just logs on failure rather than failing the test).
         setVideoQuality(app: app, resolution: resolution)
@@ -66,10 +101,7 @@ class YouTubeUITest: BaseWriteTest {
     // reliably calibrated the same way; HIGH/MEDIUM/LOW below are untested best-effort,
     // same spirit as Android's own try/catch-and-log fallback for this exact step.
     private func setVideoQuality(app: XCUIApplication, resolution: Resolution) {
-        guard let resolutionList = openAdvancedResolutionList(app: app) else {
-            print("Set Quality Failed: could not reach the Advanced resolution list")
-            return
-        }
+        guard let resolutionList = openAdvancedResolutionList(app: app) else { return }
         let targetYFraction: CGFloat
         switch resolution {
         case .highest: targetYFraction = 0.22 // confirmed: highest available (e.g. 1440p60 HDR)
@@ -82,9 +114,22 @@ class YouTubeUITest: BaseWriteTest {
         Thread.sleep(forTimeInterval: 1.0)
     }
 
+    // Taps the center of the "Video Player" element itself, not the whole app frame.
+    // On iPhone the player fills the whole screen, so this is identical to app-center.
+    // On iPad, the player is a smaller embedded region alongside a related-videos
+    // sidebar — an app-center tap can land outside it entirely (on the sidebar or empty
+    // space), which is why control-revealing taps were unreliable there.
+    private func videoPlayerCenter(app: XCUIApplication) -> XCUICoordinate {
+        let videoPlayer = app.buttons["Video Player"]
+        if videoPlayer.exists {
+            return videoPlayer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        }
+        return app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    }
+
     // Navigates Settings -> Quality -> Advanced and returns the resolution list element.
     private func openAdvancedResolutionList(app: XCUIApplication) -> XCUIElement? {
-        let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let center = videoPlayerCenter(app: app)
         let settingsButton = app.buttons["id.player.overflow.button"]
 
         // `.isHittable` (not `.exists`) since the controls can remain in the accessibility
@@ -97,29 +142,59 @@ class YouTubeUITest: BaseWriteTest {
             controlsVisible = settingsButton.isHittable
             revealAttempts += 1
         }
-        guard controlsVisible else { return nil }
+        guard controlsVisible else {
+            print("Set Quality Failed: player controls never became reachable")
+            return nil
+        }
         settingsButton.tap()
         Thread.sleep(forTimeInterval: 1.0)
 
+        // Width is ~400pt on iPhone but ~416pt on iPad (a fixed-ish popover width that
+        // isn't pixel-identical across devices) — use a tolerant range instead of an
+        // exact match so this works on both.
+        func isSheetWidth(_ width: CGFloat) -> Bool { width > 350 && width < 450 }
+
         let sheetRows = app.buttons.allElementsBoundByIndex
-            .filter { $0.frame.width == 400 && $0.frame.height == 48 }
+            .filter { isSheetWidth($0.frame.width) && $0.frame.height == 48 }
             .sorted { $0.frame.origin.y < $1.frame.origin.y }
-        guard let qualityRow = sheetRows.first else { return nil }
+        guard let qualityRow = sheetRows.first else {
+            print("Set Quality Failed: settings sheet rows not found")
+            return nil
+        }
         qualityRow.tap()
         Thread.sleep(forTimeInterval: 1.0)
 
-        guard let firstScreenList = app.buttons.allElementsBoundByIndex
-            .first(where: { $0.frame.width == 400 && $0.frame.height > 100 }) else { return nil }
-        firstScreenList.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).tap()
+        // Two different UI styles seen across devices: iPad's individual rows on this
+        // screen expose real labels ("Advanced. Select a specific resolution..."), so a
+        // direct label search is tried first; iPhone's equivalent screen exposes no
+        // labels at all (confirmed empirically), so this falls back to positional
+        // tapping within a single opaque list container matching the sheet's own width.
+        // NOTE: on iPad this reliably finds and taps "Advanced", but the resolution list
+        // that should follow doesn't consistently show up afterwards (best-effort, same
+        // as HIGH/MEDIUM/LOW tiers below) — worth another look with live device feedback.
+        if let advancedButton = app.buttons.allElementsBoundByIndex
+            .first(where: { $0.label.localizedCaseInsensitiveContains("advanced") }) {
+            advancedButton.tap()
+        } else if let firstScreenList = app.buttons.allElementsBoundByIndex
+            .first(where: { isSheetWidth($0.frame.width) && $0.frame.height > 100 }) {
+            firstScreenList.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).tap()
+        } else {
+            print("Set Quality Failed: could not reach the Advanced screen")
+            return nil
+        }
         Thread.sleep(forTimeInterval: 1.0)
 
-        return app.buttons.allElementsBoundByIndex.first(where: { $0.frame.width == 400 && $0.frame.height > 300 })
+        let result = app.buttons.allElementsBoundByIndex.first(where: { isSheetWidth($0.frame.width) && $0.frame.height > 300 })
+        if result == nil {
+            print("Set Quality Failed: resolution list not found after Advanced")
+        }
+        return result
     }
 
     // Seeks to roughly 2/3 through the video using the player's scrubber, mirroring
     // Android's skipToTwoThirds() which drags the SeekBar to 66% of its width.
     private func skipToTwoThirds(app: XCUIApplication) {
-        let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let center = videoPlayerCenter(app: app)
         let scrubber = app.otherElements["id.player.scrubber.slider"]
 
         // `.exists` only checks tree membership, not visual presence — the scrubber view
@@ -145,15 +220,16 @@ class YouTubeUITest: BaseWriteTest {
         // through to the video surface and either does nothing or triggers YouTube's
         // "press and hold to fast-forward 2x" gesture instead. The X-axis math derived
         // from the scrubber's accessibility frame was verified correct against a real
-        // screenshot (predicted thumb position matched the visible one exactly), but the
-        // accessibility frame's Y-center was off — its hittable region apparently
-        // extends further upward than the thin visual bar. 0.805 is the bar's real
-        // vertical position, confirmed visually on this device.
-        let scrubberFrame = scrubber.frame // {{62, 260}, {720, 56}} on this device
+        // screenshot. For Y: the accessible frame's hittable region extends above the
+        // thin visual bar, but its *bottom* edge tracks the real bar closely on iPhone
+        // (maxY/height = 316/390 = 0.810 vs the confirmed-by-screenshot real value
+        // 0.805) — using the bottom edge instead of the midpoint or a flat constant
+        // adapts to other screen sizes instead of hardcoding one device's value.
+        let scrubberFrame = scrubber.frame
         let appFrame = app.frame
         let trackStartXFraction = scrubberFrame.minX / appFrame.width
         let trackWidthFraction = scrubberFrame.width / appFrame.width
-        let yFraction: CGFloat = 0.805
+        let yFraction: CGFloat = scrubberFrame.maxY / appFrame.height
 
         let currentFraction = parseElapsedFraction(scrubber.value as? String) ?? 0.0
         let startXFraction = trackStartXFraction + trackWidthFraction * currentFraction

@@ -33,6 +33,14 @@ class NotesUITest: BaseWriteTest {
         // typeText(), to simulate a human actually writing.
         typeTextSlowly(messageType.rawValue, into: noteBody)
 
+        // VERIFY: confirm the text actually landed rather than assuming the keystrokes
+        // went somewhere useful.
+        print("USERENERGY_VERIFY_NOTE_TEXT_AFTER_TYPING='\(noteBody.value ?? "nil")'")
+        let afterTyping = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        afterTyping.lifetime = .keepAlways
+        afterTyping.name = "after_typing"
+        add(afterTyping)
+
         // Brief dwell so the note visibly sits with the text before it gets erased.
         Thread.sleep(forTimeInterval: 3.0)
 
@@ -42,7 +50,17 @@ class NotesUITest: BaseWriteTest {
         noteBody.typeText(String(repeating: "\u{8}", count: messageType.rawValue.count))
         Thread.sleep(forTimeInterval: 0.5)
 
-        app.buttons["Done"].tap()
+        // VERIFY: confirm the erase actually worked.
+        print("USERENERGY_VERIFY_NOTE_TEXT_AFTER_ERASE='\(noteBody.value ?? "nil")'")
+
+        // iPad's Notes layout (sidebar/split-view) has no "Done" button — the note just
+        // auto-saves — while iPhone's single-column layout needs it tapped to exit
+        // editing. Best-effort: tap it if present, otherwise app.terminate() below closes
+        // things regardless (the note is already saved either way).
+        let doneButton = app.buttons["Done"]
+        if doneButton.exists {
+            doneButton.tap()
+        }
         Thread.sleep(forTimeInterval: 0.5)
         app.terminate()
     }
