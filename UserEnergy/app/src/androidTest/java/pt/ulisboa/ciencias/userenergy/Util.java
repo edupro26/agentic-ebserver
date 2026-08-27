@@ -285,8 +285,13 @@ public class Util {
     public static void setBrightness(Bright brightness) throws IOException, InterruptedException {
         UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
 
-        // The platform clamps the minimum to 1, so ZERO(0) legitimately reads back as 1.
+        // The platform clamps the minimum to 1, but the clamp is applied asynchronously by
+        // the display service: an immediate read of a written 0 returns 0, and only a few
+        // seconds later does it become 1. Requiring exactly 1 therefore failed whenever the
+        // value settled at 0, which is what skipped every brightness-zero cell in the
+        // 2026-08 campaign (408 of 1224). Accept either for ZERO.
         int wanted = Math.max(brightness.value, 1);
+        final int floor = brightness.value == 0 ? 0 : wanted;
         int actual = -1;
 
         // Just after the screen wakes, the display service restores its own brightness and
@@ -306,14 +311,15 @@ public class Util {
             } catch (NumberFormatException e) {
                 throw new AssertionError("Could not read back screen_brightness, got '" + got + "'.");
             }
-            if (actual == wanted) {
+            if (actual == wanted || actual == floor) {
                 return;
             }
         }
 
         {
             throw new AssertionError(
-                    "Brightness did not apply: wanted " + wanted + " but the device settled at " + actual
+                    "Brightness did not apply: wanted " + (floor == wanted ? String.valueOf(wanted) : floor + " or " + wanted)
+                            + " but the device settled at " + actual
                             + ". " + thermalHint(device)
                             + " Energy measurements taken now would not reflect brightness-"
                             + brightness.name().toLowerCase() + ".");

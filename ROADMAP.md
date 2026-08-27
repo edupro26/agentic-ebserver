@@ -179,3 +179,49 @@ battery saver, refresh rate. Consider adding:
 - [ ] `HIGH` / `MEDIUM` / `LOW` resolution tiers in iOS YouTube test are still untested best-effort (only `HIGHEST` was calibrated against live device feedback)
 - [ ] Decide whether Google Keep should be retried later (region/App Store availability) or if Notes stays the permanent substitute
 - [ ] Consider whether new use cases need their own `config.json` entries/short-forms, following the existing pattern in `CONFIGURATION_GUIDE.md`
+
+## Deferred: dynamic (variable) refresh rate
+
+**Not scheduled** — the existing result set already uses fixed 30/60/120, and fps120 has to
+stay for cross-run comparability. Revisit when a fresh matrix is acceptable.
+
+Measured on a Pixel 10 Pro (2026-08-26), matched YouTube cells (s60, highest, brightness-full,
+theme-dark, airplane-off, saving-off), Perfetto ODPM display rail, n=5 each:
+
+| refresh | display rail | total |
+|---|---:|---:|
+| fps30 | 309.1 mW | 1839 mW |
+| fps60 | 349.7 mW | 1922 mW |
+| fps120 | 353.1 mW | 1905 mW |
+
+Two things this says about the current refresh axis:
+
+- **fps60 and fps120 are indistinguishable** (+1%). That level costs a third of the matrix and
+  returns noise, at least for video playback.
+- **The panel has no 30 Hz mode** — `dumpsys display` advertises only 60 and 120 Hz. So
+  `fps30` caps the render rate and lets LTPO idle the panel, rather than selecting a 30 Hz
+  panel mode. The axis measures a render-rate cap, not panel refresh rate.
+
+### How to add it when the time comes
+
+Dynamic is just `min != peak`; it does **not** need the Settings UI:
+
+```
+dynamic : min_refresh_rate=60,  peak_refresh_rate=120   (Smooth Display on - the shipping default)
+fps60   : min_refresh_rate=60,  peak_refresh_rate=60
+fps120  : min_refresh_rate=120, peak_refresh_rate=120
+```
+
+`Refresh` currently holds one `double`; it would need a `(min, peak)` pair. `setRefreshRate`
+already reads back and verifies both keys, so verification comes for free.
+
+Cost: as a 4th level, 72 -> 96 general combos (1224 -> 1632 cells, roughly +2.5 days).
+Swapping it in for fps120 would be free, but is ruled out by the comparability constraint above.
+
+### Also broken, same area
+
+`UtilManual.refresh_NorR` / `refresh_DynR` are an earlier attempt at this. They drive the
+Settings UI and fail on Android 16 ("Refresh rate settings not found"), and the two are
+**inverted** - `refresh_NorR()` calls `setRefreshDynamic(true)` while `refresh_DynR()` calls
+`setRefreshDynamic(false)`. ebserver never invokes `UtilManual`, so this is latent. If dynamic
+is ever added, delete these rather than repairing them.

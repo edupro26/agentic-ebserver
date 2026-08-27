@@ -140,3 +140,7 @@ ebserver/*.log
 
 # IDE
 .idea/
+
+# generated queue artefacts (derived from config.json)
+ebserver/rerun_queue.json
+ebserver/queue_*.json

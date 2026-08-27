@@ -107,6 +107,27 @@ async function run(args, devices = [""]) {
       for (let i = 0; i < deviceQueue.length; i++) {
         const exp = deviceQueue[i];
 
+        // Resume support: a cell whose final run already exists is complete, so skip it.
+        // Without this, any restart re-runs the queue from index 0 and overwrites good data,
+        // which is what previously made mid-run fixes impossible to apply.
+        const doneDir = await adb.buildOutputDir(device, exp.env.appName, exp.output.fileName);
+        const lastRun = exp.execution.runRange.end;
+        // Complete means: the final run exists AND no run in the cell is marked failed.
+        // Checking only the last run let a cell with an interior failure (e.g. run 6 bad,
+        // run 15 good) look finished, leaving it permanently short of usable runs.
+        const anyFailedMarker =
+          fs.existsSync(doneDir) &&
+          fs.readdirSync(doneDir).some((f) => /^FAILED-/.test(f));
+        const alreadyDone =
+          fs.existsSync(`${doneDir}/batterystats-${lastRun}.txt`) && !anyFailedMarker;
+        if (alreadyDone) {
+          completedCount++;
+          console.log(
+            `[Device: ${device || 'default'}] SKIP (already collected) ${exp.output.fileName}`
+          );
+          continue;
+        }
+
         console.log(`\n=======================================================`);
         console.log(`[Device: ${device || 'default'}] EXPERIMENT RUNNING...`);
         console.log(`Function: ${exp.meta.functionName}`);
@@ -243,8 +264,22 @@ async function run(args, devices = [""]) {
         // ----------------------
         console.log(`[Device: ${device || 'default'}] > Executing ${exp.execution.functionName} (Runs ${exp.execution.runRange.start} to ${exp.execution.runRange.end})`);
 
+        // Every run number must end up holding one VALID measurement. A failed attempt is
+        // retried into the same slot instead of consuming it, so a cell configured for 15
+        // runs yields 15 usable runs rather than 15 minus however many happened to fail.
+        const MAX_ATTEMPTS = 3;
+
         for (let run = exp.execution.runRange.start; run <= exp.execution.runRange.end; run++) {
-          process.stdout.write(`[Device: ${device || 'default'}] Run ${run}... \n`);
+          let attempt = 0;
+          let runOk = false;
+          let lastReasons = [];
+
+          while (attempt < MAX_ATTEMPTS && !runOk) {
+            attempt++;
+            process.stdout.write(
+              `[Device: ${device || 'default'}] Run ${run}${attempt > 1 ? ` (attempt ${attempt}/${MAX_ATTEMPTS})` : ''}... 
+`
+            );
 
           // Resolve output directory once so all measurement sources write to the same place
           const outputDir = await adb.buildOutputDir(device, exp.env.appName, exp.output.fileName);
@@ -294,24 +329,48 @@ async function run(args, devices = [""]) {
           // A failed test still produces output files, so mark the run on disk. Continuing
           // is deliberate - one flaky run should not abandon a long queue - but the marker
           // keeps the bad data from being mistaken for a good measurement downstream.
-          if (testResult === "error" || statsOk === false) {
             const reasons = [];
             if (testResult === "error") reasons.push("test execution failed");
             if (statsOk === false) reasons.push("incomplete measurement data");
-            failedRuns.push({ device: device || "default", fileName: exp.output.fileName, run, reasons });
-            fs.writeFileSync(
-              `${outputDir}/FAILED-${run}.txt`,
-              `Run ${run} of ${exp.execution.className}#${exp.execution.functionName} is NOT valid data.\n` +
-                `Reason: ${reasons.join("; ")}\n`
-            );
-            console.error(
-              `❌ [Device: ${device || 'default'}] Run ${run} INVALID (${reasons.join("; ")}) - marked FAILED-${run}.txt`
-            );
+            runOk = reasons.length === 0;
+            lastReasons = reasons;
+
+            // Clean battery stats before the next attempt, or before the next run.
+            await adb.cleanBatteryStatus(device);
+
+            if (runOk) {
+              // An earlier attempt may have left a marker for this slot; it is good now.
+              const stale = `${outputDir}/FAILED-${run}.txt`;
+              if (fs.existsSync(stale)) fs.unlinkSync(stale);
+              console.log(`[Device: ${device || 'default'}] Run ${run} Done.`);
+            } else if (attempt < MAX_ATTEMPTS) {
+              console.error(
+                `[Device: ${device || 'default'}] Run ${run} failed (${reasons.join("; ")}) - retrying...`
+              );
+              await new Promise((r) => setTimeout(r, 5000));
+            }
           }
 
-          // Clean battery stats for next run
-          await adb.cleanBatteryStatus(device);
-          console.log(`[Device: ${device || 'default'}] Run ${run} Done.`);
+          // Out of attempts: mark the slot so it can never be mistaken for a measurement.
+          if (!runOk) {
+            const failDir = await adb.buildOutputDir(device, exp.env.appName, exp.output.fileName);
+            failedRuns.push({
+              device: device || "default",
+              fileName: exp.output.fileName,
+              run,
+              reasons: lastReasons.concat([`failed ${MAX_ATTEMPTS} attempts`]),
+            });
+            fs.writeFileSync(
+              `${failDir}/FAILED-${run}.txt`,
+              `Run ${run} of ${exp.execution.className}#${exp.execution.functionName} is NOT valid data.
+` +
+                `Reason: ${lastReasons.join("; ")} (failed ${MAX_ATTEMPTS} attempts)
+`
+            );
+            console.error(
+              `[Device: ${device || 'default'}] Run ${run} INVALID after ${MAX_ATTEMPTS} attempts (${lastReasons.join("; ")})`
+            );
+          }
         }
 
         // 4. Reset Default Values
