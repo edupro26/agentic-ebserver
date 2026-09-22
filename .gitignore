@@ -143,4 +143,6 @@ ebserver/*.log
 
 # generated queue artefacts (derived from config.json)
 ebserver/rerun_queue.json
+ebserver/rerun_*.json
+ebserver/queue_full_backup_*.json
 ebserver/queue_*.json

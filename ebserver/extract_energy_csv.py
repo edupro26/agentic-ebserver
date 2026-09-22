@@ -31,11 +31,38 @@ RE_PROC = re.compile(r'proc=(u0a\d+|\d+):"([^"]+)"')
 RE_VOLT = re.compile(r"volt=(\d+)")
 RE_RUNTIME = re.compile(r"Total run time: (?:(\d+)d )?(?:(\d+)h )?(?:(\d+)m )?(?:(\d+)s )?(?:(\d+)ms)?")
 
+# uid -> package for this device, read from `pm list packages -U` (Pixel 10 Pro, 2026-09-21).
+#
+# Inferring this per-file from the dump's own `proc=` lines fails often: batterystats is reset
+# after every run, so an app that was already warm emits no process event inside the window and
+# its uid cannot be resolved from that file at all. That left t_total at 0 for 1995 of Keep's
+# 2160 runs and 1214 of Signal's, even though the per-UID power lines were present.
+#
+# Android uids are per-device and survive app updates, so one map covers the whole corpus; it
+# would need regenerating for a different phone or after a factory reset.
+UID_PACKAGES = {
+    "u0a201": "com.google.android.youtube",
+    "u0a346": "com.instagram.android",
+    "u0a266": "com.whatsapp",
+    "u0a345": "com.zhiliaoapp.musically",
+    "u0a347": "org.thoughtcrime.securesms",
+    "u0a348": "org.telegram.messenger",
+    "u0a314": "com.google.android.keep",
+    "u0a343": "pt.ulisboa.ciencias.userenergy",
+    "u0a344": "pt.ulisboa.ciencias.userenergy.test",
+}
+
 HARNESS = ("pt.ulisboa.ciencias.userenergy", "pt.ulisboa.ciencias.userenergy.test")
 TARGETS = {
     "YT": "com.google.android.youtube", "IG": "com.instagram.android",
     "WA": "com.whatsapp", "WPP": "com.whatsapp",
     "TT": "com.zhiliaoapp.musically", "FL": None, "LIGHT": None,
+    # Added 2026-09-21: these three were missing, so t_total came out 0 for all 6480 of
+    # their runs even though the per-UID figures were present in every dump
+    # (e.g. Signal "UID u0a347: 6.59" alongside proc=u0a347:"org.thoughtcrime.securesms").
+    "SIG": "org.thoughtcrime.securesms",
+    "TG": "org.telegram.messenger",
+    "KEEP": "com.google.android.keep",
 }
 
 
@@ -74,6 +101,9 @@ def parse_file(path, short):
         base = pkg.split(":", 1)[0]
         if uid not in uid_pkg or uid_pkg[uid].startswith(base + ":"):
             uid_pkg[uid] = base
+
+    # The device map is authoritative; file-derived entries only fill in uids it lacks.
+    uid_pkg.update(UID_PACKAGES)
 
     uid_mah = {u: float(v) for u, v in RE_UID.findall(text)}
     target_pkg = TARGETS.get(short)
@@ -154,8 +184,41 @@ def main():
             z = 0.6745 * (r["g_total_computed"] - med) / mad
             r["is_outlier"] = abs(z) > 3.5
 
+    # Mark rows that must not enter the analysis at all (distinct from is_outlier, which
+    # flags merely unusual-but-real runs).
+    #
+    #  * negative energy - Android's own power model occasionally emits a negative estimate
+    #    (seen as "wifi: -300.05169700" in the raw dump, with negative per-UID lines too).
+    #    Impossible as a measurement, so the whole row is void.
+    #  * runaway window - batterystats measures from the previous --reset to the dump, so a
+    #    charge pause landing inside that window inflates BOTH energy and duration (one
+    #    Signal run covered 5.1h and read 36x the normal mAh).
+    NUM = [c for c in GLOBAL_COLS] + ["g_total_computed", "t_total", "r_total"]
+    # Group by every config field that determines how long a run takes. Grouping on App +
+    # Message alone pooled Instagram's and TikTok's 15s/30s/60s runs together, so a perfectly
+    # normal 60s run sat at ~2x a median of ~39s and got flagged: 160 false positives against
+    # 19 real ones.
+    LEN_KEYS = ("Config_Duration", "Config_Duration_ms", "Config_Message")
+    def length_group(r):
+        return (r["App"],) + tuple(r.get(k, "") for k in LEN_KEYS)
+
+    by_group = defaultdict(list)
+    for r in rows:
+        by_group[length_group(r)].append(r["duration_ms"])
+    med = {k: (median(v) if v else 0) for k, v in by_group.items()}
+    for r in rows:
+        reasons = []
+        if any(float(r.get(c, 0) or 0) < 0 for c in NUM):
+            reasons.append("negative energy from the platform power model")
+        m = med.get(length_group(r), 0)
+        if m and r["duration_ms"] > 2 * m:
+            reasons.append("measurement window %.0fx the group median (charge pause inside it)"
+                           % (r["duration_ms"] / m))
+        r["invalid"] = bool(reasons)
+        r["invalid_reason"] = "; ".join(reasons)
+
     cols = (["App", "Device", "Cell", "Run"] + sorted(config_keys) + GLOBAL_COLS +
-            ["g_total_computed", "t_total", "r_total", "volt_mv", "duration_ms", "is_outlier"])
+            ["g_total_computed", "t_total", "r_total", "volt_mv", "duration_ms", "is_outlier", "invalid", "invalid_reason"])
     with open(OUT, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
@@ -165,6 +228,7 @@ def main():
     print("rows written      : %d" % len(rows))
     print("cells with no data: %d of %d" % (missing_cells, len(queue)))
     print("outliers flagged  : %d" % sum(1 for r in rows if r["is_outlier"]))
+    print("INVALID rows      : %d" % sum(1 for r in rows if r["invalid"]))
     print("output            : %s" % OUT)
 
 

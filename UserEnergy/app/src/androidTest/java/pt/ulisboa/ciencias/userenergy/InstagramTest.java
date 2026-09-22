@@ -113,6 +113,30 @@ public class InstagramTest extends BaseWriteTest {
             h.postDelayed(liker, likeEveryMs);
         });
 
+        // Fail loudly if Instagram never reached the foreground.
+        //
+        // openInstagram() is invoked reflectively inside a swallowed catch, the scroller
+        // ignores every exception, and the liker returns early whenever Instagram is not on
+        // top. So when the launch silently failed, this test still swiped over the harness's
+        // own activity for the full duration and reported success: 1005 runs across 67
+        // brightness-zero cells (2026-08-30/31) contain no Instagram footprint at all - no
+        // +top= event, no UID power line - yet every one of them passed.
+        UiDevice fg = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+        boolean foregrounded = false;
+        for (int i = 0; i < 20 && !foregrounded; i++) {
+            foregrounded = INSTAGRAM_PACKAGE.equals(fg.getCurrentPackageName());
+            if (!foregrounded) {
+                Thread.sleep(500);
+            }
+        }
+        if (!foregrounded) {
+            throw new AssertionError(
+                    "Instagram never reached the foreground (current package: "
+                            + fg.getCurrentPackageName()
+                            + "). The app workload was never exercised, so this run would "
+                            + "record only the harness.");
+        }
+
         // Let it run for the duration
         Thread.sleep(watchDurationMs);
 

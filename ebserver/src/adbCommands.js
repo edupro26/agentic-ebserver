@@ -219,7 +219,11 @@ async function isCharging(targetDevice = "") {
  * Android refuses to enter battery saver in that state - so a "saving-on" experiment would
  * silently run with battery saver off.
  */
-async function waitUntilDischarging(targetDevice = "", timeoutMs = 60000) {
+// 60s proved too tight: 124 setup failures in the Sep campaign were "battery saver cannot
+// engage while the device is charging", i.e. the wait gave up and configuration ran anyway.
+// Cutting mains normally registers in ~20s, so 180s is generous headroom without risking a
+// stall - the queue only pays it when something is genuinely wrong.
+async function waitUntilDischarging(targetDevice = "", timeoutMs = 180000) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     if (!(await isCharging(targetDevice))) {
@@ -239,9 +243,45 @@ async function waitUntilDischarging(targetDevice = "", timeoutMs = 60000) {
   return false;
 }
 
+/**
+ * Re-establishes a dropped adb-over-WiFi link and retries the command.
+ *
+ * A WiFi adb connection drops occasionally (router hiccup, device sleep). Any unguarded
+ * exec then throws "device offline", and because buildOutputDir sits on the hot path of
+ * every run, that single failure propagated to UIModule's top-level catch and killed a
+ * multi-day campaign. Reconnecting and retrying turns a fatal drop into a pause.
+ */
+async function withReconnect(targetDevice, fn, attempts = 4) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const offline = /device offline|device .*not found|no devices\/emulators/i.test(
+        `${err.message || ""}${err.stderr || ""}`
+      );
+      if (!offline || i === attempts - 1) throw err;
+      console.error(
+        `⚠️  adb link to ${targetDevice || "default"} dropped - reconnecting (${i + 1}/${attempts - 1})...`
+      );
+      try {
+        if (targetDevice && targetDevice.includes(":")) {
+          await exec(`adb disconnect ${targetDevice}`).catch(() => {});
+          await exec(`adb connect ${targetDevice}`);
+        } else {
+          await exec("adb reconnect").catch(() => {});
+        }
+      } catch (_) {}
+      await new Promise((r) => setTimeout(r, 5000 * (i + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 async function buildOutputDir(targetDevice = "", framework, currentTest) {
-  const device = await exec(
-    "adb" + getTarget(targetDevice) + " shell getprop ro.product.model"
+  const device = await withReconnect(targetDevice, () =>
+    exec("adb" + getTarget(targetDevice) + " shell getprop ro.product.model")
   );
   const deviceName = device.stdout.trim().replace(/ /g, "-");
   const baseDir = "../experiment-results";
@@ -573,6 +613,7 @@ module.exports = {
   getBatteryLevel,
   disableCharging,
   enableCharging,
+  withReconnect,
   isCharging,
   waitUntilDischarging,
   buildOutputDir,

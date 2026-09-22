@@ -1,4 +1,20 @@
 console.log("ARGV:", process.argv);
+
+// Last-resort net for a multi-day unattended campaign.
+//
+// A Node EventEmitter that emits 'error' with no listener rethrows outside any promise
+// chain, so it bypasses every try/catch in this codebase. That is how a Meross "Keepalive
+// timeout" ended a run on 2026-09-11 and cost 22 hours. Individual emitters are handled at
+// their source (see merossCommands), but a library added later could reintroduce it, and
+// losing days of device time to a support-service hiccup is far worse than carrying on with
+// a loud log. Crashes inside the measurement path are still surfaced: the worker's own
+// retry/FAILED-marker logic runs independently of this.
+process.on("uncaughtException", (err) => {
+  console.error("UNCAUGHT EXCEPTION (continuing):", (err && err.stack) || err);
+});
+process.on("unhandledRejection", (reason) => {
+  console.error("UNHANDLED REJECTION (continuing):", (reason && reason.stack) || reason);
+});
 const express = require("express");
 const cors = require("cors");
 const { execSync } = require("child_process"); 

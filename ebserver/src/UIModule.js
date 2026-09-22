@@ -7,6 +7,8 @@ const Joi = require("joi");
 
 const QUEUE_FILENAME = "experiments_queue.json";
 
+const CHARGE_CEILING_PERCENT = 85;
+
 async function run(args, devices = [""]) {
   console.log("Inside ui.run", args, devices);
   try {
@@ -168,7 +170,12 @@ async function run(args, devices = [""]) {
             console.log(`[Device: ${device || 'default'}] ⚠️ PLEASE MANUALLY PLUG IN THE DEVICE TO CHARGE ⚠️`);
           }
 
-          while (batteryLevel < 95) {
+          // Charging slows sharply once the cell enters constant-voltage: measured on the
+          // Pixel 10 Pro, 25->95% takes ~74 min and the last 10 points alone are 26% of it
+          // (~1.6 min/point below 70%, ~2.7 min/point above 80%). Stopping at 85% cuts about
+          // a quarter off every pause. Measurement is unaffected - the plug is cut either
+          // way, this only sets where each discharge cycle starts.
+          while (batteryLevel < CHARGE_CEILING_PERCENT) {
             await new Promise(resolve => setTimeout(resolve, 60000));
             batteryLevel = await adb.getBatteryLevel(device);
             console.log(`[Device: ${device || 'default'}] Charging... current level: ${batteryLevel}%`);
@@ -193,7 +200,38 @@ async function run(args, devices = [""]) {
         // Cutting mains power reaches the battery service ~15-25s later. Parameters applied
         // before that land while the OS still thinks it is charging, and battery saver
         // refuses to engage in that state - so wait for the device to actually be on battery.
-        await adb.waitUntilDischarging(device);
+        let onBattery = await adb.waitUntilDischarging(device);
+        if (!onBattery && useMeross) {
+          // The OFF command can report success without the plug switching (seen on
+          // 2026-09-15 right after a reboot). Send it once more before giving up.
+          console.error(`[Device: ${device || 'default'}] Still on mains - re-sending plug OFF...`);
+          await meross.turnPlugOff();
+          onBattery = await adb.waitUntilDischarging(device);
+        }
+        if (!onBattery) {
+          // Never measure a charging device. Previously the wait only warned and the cell ran
+          // anyway, which recorded 11 runs on mains. Skipping to the next cell cannot help -
+          // the charger problem applies to every cell - so stop the campaign with power
+          // restored and let a human (or the watchdog, later) decide when to retry.
+          console.error(
+            `CAMPAIGN STOPPED: ${device || 'default'} still reports charging after cutting the ` +
+              `plug twice. No data was recorded for ${exp.output.fileName}.`
+          );
+          if (useMeross) {
+            try { await meross.turnPlugOn(); } catch (e) { console.error("plug ON failed:", e.message || e); }
+          }
+          process.exit(2);
+        }
+
+        // A FAILED-setup.txt from an earlier campaign outlives the failure it recorded.
+        // Left in place it makes a re-collected cell look permanently invalid, and the
+        // resume check below treats it as incomplete - so the cell is re-run on every
+        // restart, forever. Clear it as soon as setup succeeds for this cell.
+        const clearStaleSetupMarker = async () => {
+          const dir = await adb.buildOutputDir(device, exp.env.appName, exp.output.fileName);
+          const marker = `${dir}/FAILED-setup.txt`;
+          if (fs.existsSync(marker)) fs.unlinkSync(marker);
+        };
 
         // 1. Setup General Parameters
         // ---------------------------
@@ -244,6 +282,9 @@ async function run(args, devices = [""]) {
           );
           continue;
         }
+
+        await clearStaleSetupMarker();
+
 
         // 2. Setup Specific Methods (if defined)
         // --------------------------------------
@@ -390,7 +431,33 @@ async function run(args, devices = [""]) {
       }
     }
 
-    await Promise.all(devices.map(device => worker(device)));
+    // A single unhandled throw used to end a multi-day campaign - a dropped adb link on
+    // any unguarded exec was enough. Because the resume check skips cells that are already
+    // collected, restarting a crashed worker costs only the cell that was in flight, so it
+    // is far better to retry than to exit.
+    async function resilientWorker(device) {
+      const MAX_RESTARTS = 50;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await worker(device);
+          return;
+        } catch (err) {
+          if (attempt >= MAX_RESTARTS) {
+            console.error(
+              `[Device: ${device || 'default'}] Worker failed ${MAX_RESTARTS} times - giving up.`
+            );
+            throw err;
+          }
+          console.error(
+            `[Device: ${device || 'default'}] Worker crashed: ${err.message}. ` +
+              `Restarting in 60s (resume skips what is already collected).`
+          );
+          await new Promise((r) => setTimeout(r, 60000));
+        }
+      }
+    }
+
+    await Promise.all(devices.map(device => resilientWorker(device)));
 
     if (useMeross) {
       await meross.turnPlugOn();
