@@ -146,3 +146,6 @@ ebserver/rerun_queue.json
 ebserver/rerun_*.json
 ebserver/queue_full_backup_*.json
 ebserver/queue_*.json
+__pycache__/
+status-*.md
+report/
