@@ -284,7 +284,7 @@ async function buildOutputDir(targetDevice = "", framework, currentTest) {
     exec("adb" + getTarget(targetDevice) + " shell getprop ro.product.model")
   );
   const deviceName = device.stdout.trim().replace(/ /g, "-");
-  const baseDir = "../experiment-results";
+  const baseDir = "../../experiment-results";
 
   const parameterFolders = currentTest.split("_").map((segment) => {
     const [key, value] = segment.split("-");

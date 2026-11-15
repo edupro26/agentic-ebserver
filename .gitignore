@@ -135,14 +135,21 @@ experiment-results/
 .DS_Store
 
 # ebserver runtime artifacts
-ebserver/experiments_queue.json
-ebserver/*.log
+ebserver/ebserver/experiments_queue.json
+ebserver/ebserver/*.log
 
 # IDE
 .idea/
 
 # generated queue artefacts (derived from config.json)
-ebserver/rerun_queue.json
-ebserver/rerun_*.json
-ebserver/queue_full_backup_*.json
-ebserver/queue_*.json
+ebserver/ebserver/rerun_queue.json
+ebserver/ebserver/rerun_*.json
+ebserver/ebserver/queue_full_backup_*.json
+ebserver/ebserver/queue_*.json
+
+# per-user Xcode state
+xcuserdata/
+*.xcuserstate
+
+# Claude Code local state
+.claude/

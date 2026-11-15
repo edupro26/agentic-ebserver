@@ -15,7 +15,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 
 $repo    = Split-Path -Parent $MyInvocation.MyCommand.Path
 $srvDir  = Join-Path $repo 'ebserver'
-$results = Join-Path $repo 'experiment-results'
+$results = Join-Path (Split-Path -Parent $repo) 'experiment-results'
 $logDir  = Join-Path $repo 'report'
 $node    = 'C:\Program Files\nodejs\node.exe'
 $stallMinutes = 30

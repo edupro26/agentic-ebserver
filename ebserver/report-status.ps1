@@ -6,7 +6,7 @@
 $ErrorActionPreference = 'SilentlyContinue'
 
 $repo    = Split-Path -Parent $MyInvocation.MyCommand.Path
-$results = Join-Path $repo 'experiment-results'
+$results = Join-Path (Split-Path -Parent $repo) 'experiment-results'
 $queue   = Join-Path $repo 'ebserver\experiments_queue.json'
 $outDir  = Join-Path $repo 'report'
 $adb     = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'

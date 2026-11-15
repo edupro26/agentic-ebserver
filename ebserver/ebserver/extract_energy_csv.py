@@ -12,7 +12,7 @@ from collections import defaultdict
 from statistics import median
 
 REPO = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(REPO, "..", "experiment-results"))
+ROOT = os.path.abspath(os.path.join(REPO, "..", "..", "experiment-results"))
 QUEUE = os.path.join(REPO, "experiments_queue.json")
 OUT = os.path.join(REPO, "master_energy_data.csv")
 

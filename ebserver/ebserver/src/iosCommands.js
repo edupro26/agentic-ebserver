@@ -89,7 +89,7 @@ async function enableCharging(targetDevice = "") { return; }
 
 async function buildOutputDir(targetDevice = "", framework, currentTest) {
   const deviceName = targetDevice.replace(/ /g, "-") || "iOS-Device";
-  const baseDir = "../experiment-results";
+  const baseDir = "../../experiment-results";
 
   const parameterFolders = currentTest.split("_").map((segment) => {
     const [key, value] = segment.split("-");
