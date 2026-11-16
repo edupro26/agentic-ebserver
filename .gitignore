@@ -152,4 +152,4 @@ xcuserdata/
 *.xcuserstate
 
 # Claude Code local state
-.claude/
+.claude/settings.local.json
