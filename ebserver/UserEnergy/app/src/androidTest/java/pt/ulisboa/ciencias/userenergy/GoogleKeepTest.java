@@ -105,7 +105,16 @@ public class GoogleKeepTest extends BaseWriteTest {
 
         try {
             device.executeShellCommand("am force-stop " + GOOGLE_KEEP_PACKAGE_NAME);
-            
+
+            // Force-stopping Keep hands focus back to this test's own GoogleKeepActivity, which
+            // is an empty host with no focusable window. The runner's teardown then dispatches
+            // input into a window that can never accept it, and the whole run fails with
+            // "Input dispatching timed out (Application does not have a focused window)" after
+            // sitting on a black screen - even though the note was written and erased correctly.
+            // Going Home first parks focus on the launcher, which does have a real window.
+            device.pressHome();
+            device.waitForIdle(2000);
+
           //  device.executeShellCommand("pm clear " +  GOOGLE_KEEP_PACKAGE_NAME);
         } catch (IOException e) {
             throw new RuntimeException(e);

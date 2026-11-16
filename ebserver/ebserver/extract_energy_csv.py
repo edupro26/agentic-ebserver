@@ -31,26 +31,48 @@ RE_PROC = re.compile(r'proc=(u0a\d+|\d+):"([^"]+)"')
 RE_VOLT = re.compile(r"volt=(\d+)")
 RE_RUNTIME = re.compile(r"Total run time: (?:(\d+)d )?(?:(\d+)h )?(?:(\d+)m )?(?:(\d+)s )?(?:(\d+)ms)?")
 
-# uid -> package for this device, read from `pm list packages -U` (Pixel 10 Pro, 2026-09-21).
+# uid -> package, read from `pm list packages -U`, keyed by the device folder name that
+# buildOutputDir creates (ro.product.model with spaces turned into dashes).
 #
 # Inferring this per-file from the dump's own `proc=` lines fails often: batterystats is reset
 # after every run, so an app that was already warm emits no process event inside the window and
 # its uid cannot be resolved from that file at all. That left t_total at 0 for 1995 of Keep's
 # 2160 runs and 1214 of Signal's, even though the per-UID power lines were present.
 #
-# Android uids are per-device and survive app updates, so one map covers the whole corpus; it
-# would need regenerating for a different phone or after a factory reset.
-UID_PACKAGES = {
-    "u0a201": "com.google.android.youtube",
-    "u0a346": "com.instagram.android",
-    "u0a266": "com.whatsapp",
-    "u0a345": "com.zhiliaoapp.musically",
-    "u0a347": "org.thoughtcrime.securesms",
-    "u0a348": "org.telegram.messenger",
-    "u0a314": "com.google.android.keep",
-    "u0a343": "pt.ulisboa.ciencias.userenergy",
-    "u0a344": "pt.ulisboa.ciencias.userenergy.test",
+# Android uids are assigned per device in install order, so the SAME uid means different apps on
+# different phones - u0a346 is Instagram on the Pixel but WhatsApp on the Redmi, and u0a347/u0a348
+# swap Signal and Telegram. A single flat map applied across devices therefore does not merely
+# miss attributions, it files each app's energy under another app's name, silently. Hence the
+# per-device keying; regenerate a map after a factory reset or an OS update that reinstalls apps.
+UID_PACKAGES_BY_DEVICE = {
+    # Pixel 10 Pro, 2026-09-21
+    "Pixel-10-Pro": {
+        "u0a201": "com.google.android.youtube",
+        "u0a346": "com.instagram.android",
+        "u0a266": "com.whatsapp",
+        "u0a345": "com.zhiliaoapp.musically",
+        "u0a347": "org.thoughtcrime.securesms",
+        "u0a348": "org.telegram.messenger",
+        "u0a314": "com.google.android.keep",
+        "u0a343": "pt.ulisboa.ciencias.userenergy",
+        "u0a344": "pt.ulisboa.ciencias.userenergy.test",
+    },
+    # Xiaomi Redmi Note 15 (spinel), Android 15, 2026-10-31
+    "2510DRA23E": {
+        "u0a220": "com.google.android.youtube",
+        "u0a312": "com.instagram.android",
+        "u0a346": "com.whatsapp",
+        "u0a324": "com.zhiliaoapp.musically",
+        "u0a348": "org.thoughtcrime.securesms",
+        "u0a347": "org.telegram.messenger",
+        "u0a349": "com.google.android.keep",
+        "u0a351": "pt.ulisboa.ciencias.userenergy",
+        "u0a350": "pt.ulisboa.ciencias.userenergy.test",
+    },
 }
+
+# Devices already reported as unmapped, so the warning is printed once rather than per run.
+_WARNED_DEVICES = set()
 
 HARNESS = ("pt.ulisboa.ciencias.userenergy", "pt.ulisboa.ciencias.userenergy.test")
 TARGETS = {
@@ -74,7 +96,7 @@ def runtime_ms(text):
     return ((d * 24 + h) * 3600 + mi * 60 + s) * 1000 + ms
 
 
-def parse_file(path, short):
+def parse_file(path, short, device):
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             text = fh.read()
@@ -103,7 +125,20 @@ def parse_file(path, short):
             uid_pkg[uid] = base
 
     # The device map is authoritative; file-derived entries only fill in uids it lacks.
-    uid_pkg.update(UID_PACKAGES)
+    # An unmapped device falls back to whatever the dump itself revealed, which is incomplete
+    # rather than wrong - but say so loudly, because silent under-attribution looks like a
+    # genuine "this app used no energy" result.
+    device_map = UID_PACKAGES_BY_DEVICE.get(device)
+    if device_map is None:
+        if device not in _WARNED_DEVICES:
+            _WARNED_DEVICES.add(device)
+            sys.stderr.write(
+                "WARNING: no uid->package map for device %r; attribution will rely on each "
+                "dump's own proc= lines and will be incomplete. Add one to "
+                "UID_PACKAGES_BY_DEVICE from `adb shell pm list packages -U`.\n" % device
+            )
+    else:
+        uid_pkg.update(device_map)
 
     uid_mah = {u: float(v) for u, v in RE_UID.findall(text)}
     target_pkg = TARGETS.get(short)
@@ -148,7 +183,7 @@ def main():
                 p = os.path.join(d, "batterystats-%d.txt" % n)
                 if not os.path.isfile(p):
                     continue
-                parsed = parse_file(p, short)
+                parsed = parse_file(p, short, dev)
                 if parsed is None:
                     continue
                 parsed.update(cfg)

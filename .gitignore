@@ -146,6 +146,9 @@ ebserver/ebserver/rerun_queue.json
 ebserver/ebserver/rerun_*.json
 ebserver/ebserver/queue_full_backup_*.json
 ebserver/ebserver/queue_*.json
+__pycache__/
+status-*.md
+report/
 
 # per-user Xcode state
 xcuserdata/
