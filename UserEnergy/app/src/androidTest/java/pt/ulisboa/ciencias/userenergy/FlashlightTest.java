@@ -127,32 +127,49 @@ public class FlashlightTest {
             CameraManager cameraManager =
                     (CameraManager) activity.getSystemService(Context.CAMERA_SERVICE);
             String cameraId = cameraManager.getCameraIdList()[0];
-            int maxBrightness =
-                    cameraManager.getCameraCharacteristics(
-                            cameraId).get(FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
-            int selectedIntensity = calcIntensity(flashPower, maxBrightness);
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                try {
-                    // Try normal Camera2 torch first
-                    cameraManager.turnOnTorchWithStrengthLevel(cameraId, selectedIntensity);
-                    // The torch must be on for exactly `duration`. The previous code slept
-                    // the full duration and *then* scheduled the turn-off another duration
-                    // later, on a handler that dies with the test - so the torch burned for
-                    // 2x the requested window and was usually left on afterwards.
-                    Thread.sleep(duration);
-                    turnOffFlashlightForTest(cameraManager);
-                    return;
-                } catch (IllegalArgumentException iae) {
-                    // UI path if Camera2 reports "no flashlight"
-                    toggleFlashlightViaQuickSettings(duration);
-                    return;
-                }
+            // Ask the hardware whether intensity is adjustable before trying to adjust it.
+            //
+            // FLASH_INFO_STRENGTH_MAXIMUM_LEVEL is 1 on torches with no intensity control -
+            // the Redmi Note 15 reports exactly that - and on those devices
+            // turnOnTorchWithStrengthLevel throws IllegalArgumentException for *every* level,
+            // because the capability is absent rather than the argument being wrong. The old
+            // code caught that and fell back to a Quick Settings tile that does not exist on
+            // HyperOS; its two pressBack() calls closed FlashlightActivity, the torch never
+            // lit, and the test still reported OK - a full cell of energy data for a workload
+            // that never happened.
+            Integer maxLevel = cameraManager.getCameraCharacteristics(cameraId)
+                    .get(FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
+            boolean canVaryIntensity = maxLevel != null && maxLevel > 1;
+
+            if (canVaryIntensity) {
+                int selectedIntensity = calcIntensity(flashPower, maxLevel);
+                System.out.println("Flashlight: intensity " + selectedIntensity
+                        + "/" + maxLevel + " for " + flashPower);
+                cameraManager.turnOnTorchWithStrengthLevel(cameraId, selectedIntensity);
+            } else {
+                // Binary torch: every non-OFF flashpower produces the same physical output,
+                // so the flashpower factor is not measurable on this hardware.
+                System.out.println("Flashlight: no intensity control (maxLevel=" + maxLevel
+                        + "); driving plain on/off for " + flashPower);
+                cameraManager.setTorchMode(cameraId, true);
             }
 
+            // The torch must be on for exactly `duration`. An earlier version slept the full
+            // duration and *then* scheduled the turn-off another duration later, on a handler
+            // that dies with the test - so the torch burned for 2x the window and was usually
+            // left on afterwards.
+            Thread.sleep(duration);
+            turnOffFlashlightForTest(cameraManager);
 
-        } catch (CameraAccessException e) {
-            e.printStackTrace();
+        } catch (CameraAccessException | IllegalArgumentException e) {
+            // Never swallow this. A torch that silently failed to light still produces a
+            // complete, plausible-looking set of energy measurements for a workload that
+            // never ran - which is exactly how 1,005 bad Instagram runs were collected.
+            throw new AssertionError(
+                    "Flashlight could not be driven (" + e.getClass().getSimpleName() + ": "
+                            + e.getMessage() + "). Energy measured now would not reflect "
+                            + "flashpower-" + flashPower.name().toLowerCase() + ".", e);
         } catch (InterruptedException e) {
             throw new RuntimeException(e);
         }

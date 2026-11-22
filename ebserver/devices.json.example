@@ -1,0 +1,57 @@
+{
+  "_comment": [
+    "Per-device bench configuration. Copy to devices.json and edit; the real file is",
+    "gitignored because it holds LAN addresses and USB serials.",
+    "",
+    "Keys are adb device ids exactly as `adb devices` prints them. The SAME phone needs an",
+    "entry per id it can appear under - its wifi address AND its USB serial - because which",
+    "one ebserver sees depends on how it is attached and on whether any wifi device is",
+    "present at startup.",
+    "",
+    "Fields, all optional:",
+    "",
+    "  label  - name used in logs. Defaults to the adb id.",
+    "",
+    "  plug   - the Meross plug wired to THIS phone, by its name on the Meross account",
+    "           (matched case-insensitively). Getting this wrong is not a small error:",
+    "           cutting the wrong plug leaves one phone measuring on mains - which produces",
+    "           a complete, plausible-looking set of invalid runs - and can drain the other",
+    "           flat. With two or more plugs on the account, a device with no mapping is",
+    "           refused rather than guessed.",
+    "",
+    "  queue  - the experiment queue this device works through. Without it every device runs",
+    "           the shared queue, which is right for a cross-device comparison and wrong when",
+    "           one phone is finishing a campaign and another is collecting a new condition.",
+    "",
+    "  active - set false to park a phone: it may be attached, even by cable, and will not be",
+    "           measured. Keeping it out of adb does NOT achieve this, because ebserver runs",
+    "           bootstrapWifiConnections() before it lists devices, and that promotes every",
+    "           USB device to a wifi device (`adb tcpip 5555` + `adb connect`). A phone",
+    "           plugged in just to install an apk would otherwise rejoin the campaign at the",
+    "           next start - and the watchdog restarts ebserver within 15 minutes of it",
+    "           dying, so that is not something you get to time. Defaults to true, so an",
+    "           unlisted device behaves exactly as before.",
+    "",
+    "A device with no entry at all keeps the historical behaviour: the shared queue, and the",
+    "single plug on the account."
+  ],
+
+  "192.168.1.50:5555": {
+    "label": "Phone A (wifi)",
+    "plug": "Smart Plug",
+    "queue": "experiments_queue.json"
+  },
+
+  "192.168.1.51:5555": {
+    "label": "Phone B (wifi)",
+    "plug": "2 plug",
+    "queue": "queue_phone_b.json"
+  },
+
+  "ABCDEF0123456789": {
+    "label": "Phone B (same phone, USB serial)",
+    "plug": "2 plug",
+    "queue": "queue_phone_b.json",
+    "active": false
+  }
+}

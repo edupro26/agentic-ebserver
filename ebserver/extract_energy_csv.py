@@ -189,6 +189,17 @@ def main():
                 parsed.update(cfg)
                 parsed["App"] = short
                 parsed["Run"] = n
+                # The first run of a cell reads ~18% higher than runs 2-15 in these
+                # batterystats figures, consistently across all eight apps. The ODPM power
+                # rails put it at +0.1%, i.e. the hardware draws the same - so the excess is
+                # an artefact of what the window covers, not extra energy: ebserver resets
+                # batterystats before run 1, so that window also contains the cell setup
+                # (force-stop, parameter changes, cold app launch) which runs 2-15 never pay.
+                # Flagged rather than dropped: excluding it halves the within-cell CV
+                # (6.58% -> 3.11%) and moves cell means by -1.2%, but barely touches medians
+                # (-0.12%), so whether it matters depends entirely on the statistic used.
+                # Nothing is discarded here; the analysis decides.
+                parsed["is_first_run"] = (n == rr["start"])
                 parsed["Device"] = dev
                 parsed["Cell"] = exp["output"]["fileName"]
                 rows.append(parsed)
@@ -204,9 +215,15 @@ def main():
                                      "g_audio", "g_flash", "g_gnss", "g_sens"))
 
     # Robust per-cell outlier flag (MAD); cells with <4 runs are never flagged.
+    #
+    # Keyed by (Device, Cell), not Cell alone. The same cell exists on every phone, and
+    # different hardware draws different amounts for identical work - so pooling them puts
+    # two populations under one median and flags the cheaper device's normal runs as
+    # outliers. Observed directly: adding the first 73 Redmi runs changed 10 Pixel outlier
+    # flags, and the Redmi corpus will eventually be as large as the Pixel's.
     groups = defaultdict(list)
     for r in rows:
-        groups[r["Cell"]].append(r)
+        groups[(r["Device"], r["Cell"])].append(r)
     for cell, rs in groups.items():
         vals = [r["g_total_computed"] for r in rs]
         if len(vals) < 4:
@@ -233,9 +250,12 @@ def main():
     # Message alone pooled Instagram's and TikTok's 15s/30s/60s runs together, so a perfectly
     # normal 60s run sat at ~2x a median of ~39s and got flagged: 160 false positives against
     # 19 real ones.
+    # Device leads the key for the same reason as the outlier grouping: a run's expected
+    # length is hardware-dependent (the Redmi is ~10% slower per run than the Pixel), so a
+    # pooled median would judge one phone's normal runs against the other's pace.
     LEN_KEYS = ("Config_Duration", "Config_Duration_ms", "Config_Message")
     def length_group(r):
-        return (r["App"],) + tuple(r.get(k, "") for k in LEN_KEYS)
+        return (r["Device"], r["App"]) + tuple(r.get(k, "") for k in LEN_KEYS)
 
     by_group = defaultdict(list)
     for r in rows:
@@ -252,7 +272,7 @@ def main():
         r["invalid"] = bool(reasons)
         r["invalid_reason"] = "; ".join(reasons)
 
-    cols = (["App", "Device", "Cell", "Run"] + sorted(config_keys) + GLOBAL_COLS +
+    cols = (["App", "Device", "Cell", "Run", "is_first_run"] + sorted(config_keys) + GLOBAL_COLS +
             ["g_total_computed", "t_total", "r_total", "volt_mv", "duration_ms", "is_outlier", "invalid", "invalid_reason"])
     with open(OUT, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")

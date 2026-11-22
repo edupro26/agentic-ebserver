@@ -49,12 +49,49 @@ public class SignalTest extends BaseWriteTest {
 
         device.waitForIdle(AUTOMATION_DELAY);
 
+        // Finding the conversation list by "whatever is scrollable" is not safe: a
+        // RecyclerView reports scrollable=false while its contents fit on screen. With a
+        // single conversation in the list, nothing on Signal's home screen matches
+        // scrollable(true), the lookup finds no chat list at all, and the run dies -
+        // 231 runs across 16 cells were lost to exactly this on 2026-11-20, every one of
+        // them with Signal open and the conversation plainly visible in the screenshot
+        // FailureCapture saved.
+        //
+        // The scrollable path is tried first and unchanged, so any run that passed before
+        // behaves identically; the id-based lookup only runs where the old one gave up.
         UiScrollable chatList = new UiScrollable(new UiSelector().scrollable(true).instance(0));
-        if (!chatList.waitForExists(AUTOMATION_DELAY)) {
-            throw new UiObjectNotFoundException("Chat list not found in " + SIGNAL_PACKAGE_NAME);
+        boolean scrollableList = chatList.waitForExists(AUTOMATION_DELAY);
+
+        if (!scrollableList) {
+            UiObject listContainer = device.findObject(
+                    new UiSelector().resourceId(SIGNAL_PACKAGE_NAME + ":id/list"));
+            if (!listContainer.waitForExists(AUTOMATION_DELAY)) {
+                throw new UiObjectNotFoundException("Chat list not found in " + SIGNAL_PACKAGE_NAME);
+            }
         }
+
         if (!openNamedChat(device, chat)) {
-            chatList.getChildByInstance(new UiSelector().clickable(true), 0).click();
+            if (scrollableList) {
+                chatList.getChildByInstance(new UiSelector().clickable(true), 0).click();
+            } else {
+                // The row's title TextView is not itself clickable, but UiObject.click()
+                // taps the node's centre, which lands on the row and opens it. The avatar
+                // is the clickable node and serves as a fallback.
+                UiObject firstRow = device.findObject(new UiSelector()
+                        .resourceId(SIGNAL_PACKAGE_NAME + ":id/conversation_list_item_name")
+                        .instance(0));
+                if (!firstRow.exists()) {
+                    firstRow = device.findObject(new UiSelector()
+                            .resourceId(SIGNAL_PACKAGE_NAME + ":id/conversation_list_item_avatar")
+                            .instance(0));
+                }
+                if (!firstRow.exists()) {
+                    throw new UiObjectNotFoundException(
+                            "Conversation list is present but holds no conversation row in "
+                                    + SIGNAL_PACKAGE_NAME);
+                }
+                firstRow.click();
+            }
         }
 
         UiObject messageField = device.findObject(new UiSelector().className("android.widget.EditText"));

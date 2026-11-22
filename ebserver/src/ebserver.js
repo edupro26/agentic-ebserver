@@ -17,12 +17,95 @@ process.on("unhandledRejection", (reason) => {
 });
 const express = require("express");
 const cors = require("cors");
-const { execSync } = require("child_process"); 
+const { execSync } = require("child_process");
 const path = require("path");
+const fs = require("fs");
+
+// ---------------------------------------------------------------------------
+// Single-instance guard.
+//
+// On 2026-11-21 two ebserver processes ran for 2.5 minutes: the watchdog restarted the
+// campaign (correctly - it was dead), and a second one was started manually in the belief
+// that none was running. Both then drove BOTH phones. The damage is not a crash, which is
+// why this needs a guard rather than care: each process keeps its own run counter and writes
+// into the same cell directory, so a cell fills up with files whose names look perfectly
+// normal. The two affected cells had runs written 5-13 s apart (a Signal run takes minutes,
+// and the YouTube clip alone is 15 s) and out of order - run 13 before run 11. Nothing in
+// the file set says "invalid"; only the timestamps do. They also fight over one Meross plug,
+// so one phone can be measured while the other's power is cut.
+//
+// Exclusive create is the whole mechanism: whoever makes the file owns the campaign. A
+// -Force kill leaves the file behind, so a lock naming a pid that is gone is stale and taken
+// over. A pid that is alive but is not an ebserver (the OS recycled the number) is also
+// treated as stale, hence the command-line check.
+// ---------------------------------------------------------------------------
+const LOCK_FILE = path.join(__dirname, "..", "ebserver.lock");
+
+function pidIsLiveEbserver(pid) {
+  try {
+    process.kill(pid, 0); // signal 0 tests existence, including on Windows
+  } catch (err) {
+    if (err.code === "ESRCH") return false; // gone
+    if (err.code !== "EPERM") return false; // unknown failure: treat as gone
+  }
+  // The pid exists. Make sure it is actually one of ours before refusing to start -
+  // otherwise a recycled pid would block the campaign until someone deleted the file by hand.
+  try {
+    const out = execSync(
+      `powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter \\"ProcessId=${pid}\\").CommandLine"`,
+      { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "ignore"] }
+    );
+    return /ebserver\.js/i.test(out);
+  } catch (_) {
+    // Could not ask. Err on the side of not starting a second campaign.
+    return true;
+  }
+}
+
+function acquireSingleInstanceLock() {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      fs.writeFileSync(LOCK_FILE, `${process.pid} ${new Date().toISOString()}\n`, {
+        flag: "wx",
+      });
+      const release = () => {
+        try {
+          const owner = parseInt(fs.readFileSync(LOCK_FILE, "utf8"), 10);
+          if (owner === process.pid) fs.unlinkSync(LOCK_FILE);
+        } catch (_) {}
+      };
+      process.on("exit", release);
+      process.on("SIGINT", () => { release(); process.exit(130); });
+      process.on("SIGTERM", () => { release(); process.exit(143); });
+      return;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      const raw = (() => { try { return fs.readFileSync(LOCK_FILE, "utf8"); } catch (_) { return ""; } })();
+      const pid = parseInt(raw, 10);
+      if (Number.isInteger(pid) && pid !== process.pid && pidIsLiveEbserver(pid)) {
+        console.error(
+          `REFUSING TO START: ebserver is already running as pid ${pid} ` +
+            `(${LOCK_FILE}). Two instances drive the same phones and the same Meross plug, ` +
+            `and the cells they write look valid while being interleaved garbage. ` +
+            `Stop that process first, or delete the lock file if you are certain it is dead.`
+        );
+        process.exit(3);
+      }
+      console.error(
+        `Stale lock from pid ${Number.isInteger(pid) ? pid : "?"} (not running) - taking over.`
+      );
+      try { fs.unlinkSync(LOCK_FILE); } catch (_) {}
+    }
+  }
+  throw new Error(`Could not acquire ${LOCK_FILE} after taking over a stale lock.`);
+}
+
+acquireSingleInstanceLock();
 const session = require("./session");
 const adb = require("./adbCommands");
 const ios = require("./iosCommands");
 const ui = require("./UIModule");
+const deviceConfig = require("./deviceConfig");
 
 const app = express();
 app.use(cors());
@@ -184,6 +267,17 @@ async function readInput() {
       devices = await adb.getConnectedDevices();
       if (devices.length === 0) {
         console.error("No Android devices connected.");
+        process.exit(1);
+      }
+      // Drop phones parked in devices.json. This has to come AFTER the bootstrap, because
+      // the bootstrap is what turns a cable-attached phone into a wifi device id.
+      const attached = devices.length;
+      devices = deviceConfig.filterActive(devices);
+      if (devices.length === 0) {
+        console.error(
+          `No Android devices left to measure: all ${attached} attached device(s) are ` +
+            `marked "active": false in ${deviceConfig.CONFIG_FILE}.`
+        );
         process.exit(1);
       }
     }

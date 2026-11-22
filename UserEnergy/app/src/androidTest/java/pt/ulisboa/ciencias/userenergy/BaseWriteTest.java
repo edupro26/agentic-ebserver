@@ -25,8 +25,20 @@ import androidx.test.uiautomator.UiSelector;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 
 public abstract class BaseWriteTest {
+
+    /**
+     * Saves a screenshot, the window hierarchy and the foreground package whenever a test
+     * fails, so a one-line UiObjectNotFoundException can be told apart from a consent
+     * dialog, a logged-out session or an app that simply had not finished loading.
+     *
+     * <p>Inherited by every subclass, and it owns the post-test {@code pressHome()} - see
+     * {@link FailureCapture} for why teardown cannot do that itself.
+     */
+    @Rule
+    public final FailureCapture failureCapture = new FailureCapture();
 
     // Second, independent energy data source alongside the existing host-side ADB
     // polling (adbCommands.js's startBatteryPolling reads current_now/voltage_now via
@@ -80,12 +92,16 @@ public abstract class BaseWriteTest {
         stopBatteryManagerPollingAndWrite();
 
         Intents.release();
-        try {
-            UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressHome();
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-        Thread.sleep(100);
+        // pressHome() and the 100 ms settle that used to follow it deliberately do NOT
+        // happen here any more; FailureCapture does both, after it has recorded the screen.
+        // (@After runs before any rule can see the failure, so going home at this point
+        // replaced the failing screen with the launcher and every capture was useless.)
+        //
+        // Nothing is added or removed overall: teardown still runs
+        // Intents.release() -> pressHome() -> sleep(100), in that order, on the passing
+        // path. That matters because teardown sits inside the measured energy window - a
+        // stray extra sleep here would make every cell measured from now on slightly more
+        // expensive than the 1,070 already collected, for no reason at all.
     }
 
     private void startBatteryManagerPolling() {

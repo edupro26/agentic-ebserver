@@ -156,6 +156,29 @@ function getTarget(targetDevice) {
   return targetDevice === "" ? " " : ` -s ${targetDevice} `;
 }
 
+/**
+ * Returns an app to a cold state after a failed run.
+ *
+ * Only ever called off the measured path. Uses `am force-stop`, NOT `pm clear`: clearing
+ * app data would sign the account out of Signal, WhatsApp and Telegram and end the campaign
+ * until someone logged each one back in by hand. force-stop drops the process and its
+ * activity stack, which is exactly enough to discard a modal left open by a broken run,
+ * while keeping the login, the chat history and the test fixtures intact.
+ */
+async function forceStopApp(targetDevice = "", applicationId = "") {
+  if (!applicationId) return;
+  try {
+    await exec(
+      `adb ${getTarget(targetDevice)} shell am force-stop ${applicationId}`
+    );
+  } catch (error) {
+    // Never fatal: this is recovery, and the run it belongs to has already failed.
+    console.error(
+      `could not force-stop ${applicationId} on ${targetDevice || "default"}: ${error.message}`
+    );
+  }
+}
+
 async function cleanBatteryStatus(targetDevice = "") {
   try {
     await exec(
@@ -361,18 +384,90 @@ async function pullBatteryManagerApiReadings(
   const remotePath = `/sdcard/Android/data/${packageName}/files/battery_manager_readings.csv`;
   const localPath = `${dir}/batterymanager-api-${counter}.csv`;
   try {
-    await exec(`adb ${getTarget(targetDevice)} shell run-as ${packageName} cat ${remotePath} > "${localPath}"`);
-    await exec(`adb ${getTarget(targetDevice)} shell run-as ${packageName} rm -f ${remotePath}`);
+    // `adb pull`, not `run-as ... cat`. run-as drops to the app's uid, which cannot read
+    // its OWN external files directory through the shell's FUSE view - every attempt
+    // returned "Permission denied". The error text went to stdout, through the `>`
+    // redirect, and landed in the CSV, so the file existed, was non-empty, and looked
+    // fine; the catch below never even fired. Result: this entire data source was empty
+    // for the whole project - 0 files pulled across 43,509 runs on two devices - while
+    // the log said "ok if this run didn't produce any" every single time.
+    //
+    // The adb shell user has its own grant for /sdcard/Android/data on Android 11+, so a
+    // plain pull works, writes nothing on failure, and exits non-zero when it fails.
+    await exec(`adb ${getTarget(targetDevice)} pull "${remotePath}" "${localPath}"`);
+    await exec(`adb ${getTarget(targetDevice)} shell rm -f "${remotePath}"`);
   } catch (error) {
     console.log(`No BatteryManager API readings to pull from ${targetDevice} (ok if this run didn't produce any)`);
-    // The `>` redirect creates the local file before `cat` can fail, so clean up the
-    // resulting empty stub rather than leaving a misleading 0-byte CSV behind.
     try {
       if (fs.existsSync(localPath) && fs.statSync(localPath).size === 0) {
         fs.unlinkSync(localPath);
       }
     } catch (_) {}
   }
+}
+
+// Pulls the screenshot / window-hierarchy / summary that FailureCapture writes on the
+// device when an instrumentation test fails.
+//
+// Without this, a failed run reaches the host as a single line of text. The campaign logged
+// 21,600 retries whose only description was "Could not find the first chat item." - which
+// equally describes an app still loading, an EU consent dialog, a logged-out session, and an
+// anti-automation block. Those need different fixes, and the device-side evidence is gone the
+// moment the next attempt starts.
+//
+// Named per attempt, so a run that failed twice and then passed keeps both pieces of
+// evidence rather than overwriting them. Returns the number of files retrieved.
+async function pullFailureCapture(
+  targetDevice = "",
+  framework,
+  currentTest,
+  counter,
+  attempt,
+  packageName
+) {
+  const dir = await buildOutputDir(targetDevice, framework, currentTest);
+  const remoteDir = `/sdcard/Android/data/${packageName}/files`;
+  const target = getTarget(targetDevice);
+  const names = ["failure.txt", "failure.xml", "failure.png"];
+
+  let pulled = 0;
+  for (const name of names) {
+    const ext = name.split(".").pop();
+    const localPath = `${dir}/failure-${counter}-attempt${attempt}.${ext}`;
+    try {
+      // `adb pull` rather than `run-as ... cat > file`. The first 693 captures taken with
+      // the cat form each contained the single line
+      //   cat: /sdcard/Android/data/.../failure.txt: Permission denied
+      // because run-as drops to the app's uid, which cannot read its own external files
+      // directory through the shell's FUSE view. The message arrived on stdout, so the
+      // redirect wrote it into the file and the size check below passed it as a good pull.
+      // pull also avoids the pty that would corrupt the PNG's line endings.
+      await exec(`adb ${target} pull "${remoteDir}/${name}" "${localPath}"`);
+      if (fs.existsSync(localPath) && fs.statSync(localPath).size > 0) {
+        pulled++;
+      } else if (fs.existsSync(localPath)) {
+        fs.unlinkSync(localPath);
+      }
+    } catch (_) {
+      try {
+        if (fs.existsSync(localPath) && fs.statSync(localPath).size === 0) {
+          fs.unlinkSync(localPath);
+        }
+      } catch (_) {}
+    }
+    // Remove it either way: a capture left behind would be pulled again by a later,
+    // unrelated failure and point at the wrong screen.
+    try {
+      await exec(`adb ${target} shell rm -f "${remoteDir}/${name}"`);
+    } catch (_) {}
+  }
+
+  if (pulled > 0) {
+    console.log(
+      `   captured failure evidence -> failure-${counter}-attempt${attempt}.* (${pulled} file(s)) in ${dir}`
+    );
+  }
+  return pulled;
 }
 
 // Helper function to ensure a directory exists
@@ -620,6 +715,8 @@ module.exports = {
   outputBatteryStatsTo,
   outputBatteryStatsTest,
   pullBatteryManagerApiReadings,
+  pullFailureCapture,
+  forceStopApp,
   startBatteryPolling,
   checkPowerTraceSupport,
   startPowerTrace,

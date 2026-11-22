@@ -5,6 +5,29 @@ const fs = require("fs");
 const path = require("path");
 const Joi = require("joi");
 
+const deviceConfig = require("./deviceConfig");
+
+// The app each test drives, so a failed run can be reset.
+//
+// The queue cannot answer this: every entry's env.packageName is the measurement app
+// (pt.ulisboa.ciencias.userenergy), because that is whose instrumentation runs and whose
+// external files dir the capture is read from. The app actually being measured is a private
+// constant inside each test class, so this mirrors those constants - keep it in step when a
+// test is added. Values copied from *_PACKAGE_NAME in app/src/androidTest.
+//
+// A test with no entry drives no third-party app (FlashlightTest, ChangeTextBehaviorTest)
+// and needs no reset.
+const APP_UNDER_TEST = {
+  SignalTest: "org.thoughtcrime.securesms",
+  WhatsAppTest: "com.whatsapp",
+  TelegramTest: "org.telegram.messenger",
+  InstagramTest: "com.instagram.android",
+  TikTokTest: "com.zhiliaoapp.musically",
+  YouTubeTest: "com.google.android.youtube",
+  GoogleKeepTest: "com.google.android.keep",
+};
+
+// Default queue, used by any device that devices.json does not give one of its own.
 const QUEUE_FILENAME = "experiments_queue.json";
 
 const CHARGE_CEILING_PERCENT = 85;
@@ -31,11 +54,16 @@ async function run(args, devices = [""]) {
     process.on('SIGINT', async () => {
       console.log("\n[SIGINT] Interrupted by user. Cleaning up...");
       if (useMeross) {
-        try {
-          console.log("Turning Meross Plug ON before exiting...");
-          await meross.turnPlugOn();
-        } catch (err) {
-          console.error("Failed to turn plug on during cleanup:", err);
+        // Every device's own plug. With one plug this is the old single call; with two,
+        // restoring only one of them leaves the other phone discharging unattended, which
+        // is how a phone was once found at 4% after eight hours.
+        for (const d of devices) {
+          try {
+            console.log(`Turning Meross plug ON for ${deviceConfig.labelFor(d)} before exiting...`);
+            await meross.turnPlugOn(d);
+          } catch (err) {
+            console.error(`Failed to turn plug on for ${deviceConfig.labelFor(d)} during cleanup:`, err);
+          }
         }
       } else {
         // Without Meross the charging state is faked through the platform layer, so it
@@ -102,9 +130,31 @@ async function run(args, devices = [""]) {
       if (skipFlashlight) {
         console.log(`[Device: ${device || 'default'}] Detected iPad - skipping FlashlightTest (no rear flash hardware).`);
       }
+      // A device may work through a queue of its own. Sharing one queue is right for a
+      // cross-device comparison - both phones collect the same cells - but wrong as soon as
+      // one phone is finishing a campaign while the other collects a new condition, which
+      // is otherwise inexpressible: every worker would re-walk the same 1,455 cells.
+      let baseQueue = experimentsQueue;
+      const ownQueueFile = deviceConfig.queueFileFor(device);
+      if (ownQueueFile && ownQueueFile !== QUEUE_FILENAME) {
+        if (!fs.existsSync(ownQueueFile)) {
+          // Falling back to the shared queue here would quietly collect 1,455 cells of the
+          // wrong thing on this phone, so refuse instead.
+          throw new Error(
+            `${deviceConfig.labelFor(device)} (${device}) is configured to run "${ownQueueFile}" ` +
+              `in ${deviceConfig.CONFIG_FILE}, but that file does not exist in ${process.cwd()}.`
+          );
+        }
+        baseQueue = JSON.parse(fs.readFileSync(ownQueueFile, "utf8"));
+        console.log(
+          `[Device: ${device || 'default'}] Using its own queue "${ownQueueFile}" ` +
+            `(${baseQueue.length} cells) instead of the shared ${QUEUE_FILENAME}.`
+        );
+      }
+
       const deviceQueue = skipFlashlight
-        ? experimentsQueue.filter((e) => e.execution.className !== "FlashlightTest")
-        : experimentsQueue;
+        ? baseQueue.filter((e) => e.execution.className !== "FlashlightTest")
+        : baseQueue;
 
       for (let i = 0; i < deviceQueue.length; i++) {
         const exp = deviceQueue[i];
@@ -162,7 +212,7 @@ async function run(args, devices = [""]) {
         if (!isEmulator && batteryLevel < 25) {
           console.log(`[Device: ${device || 'default'}] Battery is at ${batteryLevel}%. Pausing experiments to charge...`);
           if (useMeross) {
-            await meross.turnPlugOn();
+            await meross.turnPlugOn(device);
           } else {
             // Clear the fake "unplugged" state, otherwise the device never reports
             // charging and the wait loop below spins forever.
@@ -190,7 +240,7 @@ async function run(args, devices = [""]) {
         }
 
         if (useMeross) {
-          await meross.turnPlugOff();
+          await meross.turnPlugOff(device);
         } else {
           // No smart plug: tell the platform the device is on battery so batterystats
           // actually records a discharge session (a no-op on iOS).
@@ -205,7 +255,7 @@ async function run(args, devices = [""]) {
           // The OFF command can report success without the plug switching (seen on
           // 2026-09-15 right after a reboot). Send it once more before giving up.
           console.error(`[Device: ${device || 'default'}] Still on mains - re-sending plug OFF...`);
-          await meross.turnPlugOff();
+          await meross.turnPlugOff(device);
           onBattery = await adb.waitUntilDischarging(device);
         }
         if (!onBattery) {
@@ -218,7 +268,7 @@ async function run(args, devices = [""]) {
               `plug twice. No data was recorded for ${exp.output.fileName}.`
           );
           if (useMeross) {
-            try { await meross.turnPlugOn(); } catch (e) { console.error("plug ON failed:", e.message || e); }
+            try { await meross.turnPlugOn(device); } catch (e) { console.error("plug ON failed:", e.message || e); }
           }
           process.exit(2);
         }
@@ -376,6 +426,36 @@ async function run(args, devices = [""]) {
             runOk = reasons.length === 0;
             lastReasons = reasons;
 
+            // Grab the device-side evidence before anything else touches the phone. The
+            // capture files are overwritten by the next failure and deleted once pulled,
+            // so this is the only window in which they exist.
+            if (!runOk) {
+              await adb.pullFailureCapture(
+                device,
+                exp.env.appName,
+                exp.output.fileName,
+                run,
+                attempt,
+                exp.env.packageName
+              );
+
+              // Then put the app back to a known state, because a failed run leaves it
+              // wherever it broke and nothing else resets it.
+              //
+              // Each test force-stops its own app when it finishes, but that line sits at
+              // the END of the test, so a run that throws never reaches it. On 2026-11-21 a
+              // stray long-press left Signal's conversation context menu ("Archive, Delete,
+              // Mute, Pin...") on screen; the menu is a modal, so the window dump contains
+              // no chat list at all and every selector for it fails. Signal was never
+              // restarted, so run 2 met the same menu, and so did all the rest: 150 invalid
+              // runs - ten whole cells - from one bad tap.
+              //
+              // This runs between runs, never inside a measured window, and only after a
+              // failure, so a passing run is byte-identical to the ones already collected.
+              // A failure now costs one run instead of a cell.
+              await adb.forceStopApp(device, APP_UNDER_TEST[exp.execution.className]);
+            }
+
             // Clean battery stats before the next attempt, or before the next run.
             await adb.cleanBatteryStatus(device);
 
@@ -460,7 +540,7 @@ async function run(args, devices = [""]) {
     await Promise.all(devices.map(device => resilientWorker(device)));
 
     if (useMeross) {
-      await meross.turnPlugOn();
+      for (const device of devices) await meross.turnPlugOn(device);
     } else {
       for (const device of devices) await adb.enableCharging(device);
     }

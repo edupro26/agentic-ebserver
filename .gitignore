@@ -149,3 +149,19 @@ ebserver/queue_*.json
 __pycache__/
 status-*.md
 report/
+
+# Bench-specific device map: holds LAN addresses, USB serials and Meross plug names for
+# this particular set of phones. Kept local because the repo is public; see
+# ebserver/devices.json.example for the shape.
+ebserver/devices.json
+
+# Single-instance lock written at startup, removed on clean exit
+ebserver/ebserver.lock
+
+# Hand-made backups taken before a risky edit
+*.bak-prepixel
+ebserver/master_energy_data.BACKUP-*.csv
+
+# Measurement data moved aside rather than deleted (see each dir's README)
+_quarantine_*/
+_discarded_*/
