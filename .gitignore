@@ -165,3 +165,31 @@ ebserver/master_energy_data.BACKUP-*.csv
 # Measurement data moved aside rather than deleted (see each dir's README)
 _quarantine_*/
 _discarded_*/
+
+# ---------------------------------------------------------------------------
+# Secrets. Added after an audit on 2026-11-22 found two private keys sitting in
+# this repo's public history (ebserver/key.pem and keytmp.pem, committed
+# 2023-01-24). Those were for a throwaway self-signed cert, so nothing had to be
+# rotated - but nothing had stopped them either, and the next one might matter.
+# These patterns are deliberately broad: a false positive costs one --force flag,
+# a false negative is public forever.
+# ---------------------------------------------------------------------------
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_rsa.*
+id_ecdsa
+id_ed25519
+*.ppk
+secrets.json
+secrets.yml
+secrets.yaml
+credentials.json
+service-account*.json
+google-services.json
+.netrc
+.npmrc
