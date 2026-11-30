@@ -1,4 +1,5 @@
 const Meross = require('meross-iot');
+const deviceConfig = require('./deviceConfig');
 require('dotenv').config();
 
 const options = {
@@ -7,8 +8,16 @@ const options = {
 };
 
 let merossInstance = null;
-let plugDevice = null;
 let connectionPromise = null;
+// Resolved plug handles, keyed by lower-cased Meross device name. One cloud session serves
+// every plug on the account, so only the per-plug handles need to be kept apart.
+const plugsByName = new Map();
+
+function resetSession() {
+  plugsByName.clear();
+  connectionPromise = null;
+  merossInstance = null;
+}
 
 /**
  * Keeps an EventEmitter's 'error' event from terminating the process.
@@ -22,15 +31,11 @@ function attachErrorHandler(emitter, label) {
     console.error(
       `Meross ${label} error (recovering): ${(err && err.message) || err}`
     );
-    plugDevice = null;
-    connectionPromise = null;
-    merossInstance = null;
+    resetSession();
   });
 }
 
-async function initMeross() {
-  if (plugDevice) return plugDevice;
-  
+async function connect() {
   if (!options.email || !options.password) {
     // Thrown rather than logged: a null plug silently degrades into "measure while the
     // device is charging", which produces a full set of plausible-looking but invalid runs.
@@ -54,32 +59,9 @@ async function initMeross() {
         // turnPlugOn/Off reconnects instead of using a dead session.
         attachErrorHandler(merossInstance, "cloud");
 
-        
         // Wait a brief moment for devices to populate
         await new Promise(r => setTimeout(r, 2000));
-        
-        const devices = merossInstance.devices.list();
-        for (const device of devices) {
-          if (device.name && device.name.toLowerCase() === 'smart plug') {
-            plugDevice = device;
-            break;
-          }
-        }
-        
-        if (!plugDevice && devices.length > 0) {
-          // Fallback to the first device if "smart plug" isn't found exactly
-          console.log(`Could not find a device strictly named 'smart plug'. Defaulting to first device: ${devices[0].name}`);
-          plugDevice = devices[0];
-        }
-
-        if (!plugDevice) {
-          throw new Error(
-            "No Meross devices found on the account - cannot control charging."
-          );
-        }
-        attachErrorHandler(plugDevice, `device ${plugDevice.name}`);
-        console.log(`Successfully bound to Meross device: ${plugDevice.name}`);
-        return plugDevice;
+        return merossInstance;
       } catch (err) {
         // Reset so a later call can retry instead of reusing a rejected promise.
         connectionPromise = null;
@@ -90,29 +72,92 @@ async function initMeross() {
   return connectionPromise;
 }
 
-async function setPlug(on) {
-  const device = await initMeross();
-  if (!device || !device.toggle) {
+/** Every switchable plug on the account. */
+async function listPlugs() {
+  const instance = await connect();
+  return instance.devices.list().filter((d) => d && d.toggle);
+}
+
+/** Plug names as the Meross account spells them - for diagnostics and error messages. */
+async function listPlugNames() {
+  return (await listPlugs()).map((d) => d.name);
+}
+
+/**
+ * Resolves the plug wired to one phone.
+ *
+ * The old code took the first device named 'smart plug' and, failing that, devices[0].
+ * That silent fallback is only harmless while the account holds a single plug. With one
+ * plug per phone it becomes the worst kind of bug: picking the wrong one cuts mains to the
+ * phone that is mid-measurement and leaves the other recording on mains, and both outcomes
+ * look like perfectly normal data afterwards. So an ambiguous account with an unmapped
+ * device is a hard error, naming what is on the account and what to put in devices.json.
+ */
+async function plugFor(device) {
+  const wanted = deviceConfig.plugNameFor(device);
+  const plugs = await listPlugs();
+
+  if (plugs.length === 0) {
+    throw new Error("No switchable Meross devices found on the account - cannot control charging.");
+  }
+
+  let chosen = null;
+  if (wanted) {
+    chosen = plugs.find((d) => d.name && d.name.toLowerCase() === wanted.toLowerCase()) || null;
+    if (!chosen) {
+      throw new Error(
+        `devices.json maps ${deviceConfig.labelFor(device)} (${device}) to a Meross plug named ` +
+          `"${wanted}", which is not on the account. Plugs found: ` +
+          `${plugs.map((d) => `"${d.name}"`).join(", ")}. Fix the "plug" value in ` +
+          `${deviceConfig.CONFIG_FILE}.`
+      );
+    }
+  } else if (plugs.length === 1) {
+    // Single-plug bench: the historical behaviour, and unambiguous.
+    chosen = plugs[0];
+  } else {
     throw new Error(
-      `Meross device ${device ? device.name : "(none)"} does not support toggle commands.`
+      `${plugs.length} Meross plugs are on the account but ${deviceConfig.labelFor(device)} ` +
+        `(${device}) has no "plug" entry in ${deviceConfig.CONFIG_FILE}. Refusing to guess: ` +
+        `switching the wrong plug would measure one phone on mains and drain the other. ` +
+        `Plugs found: ${plugs.map((d) => `"${d.name}"`).join(", ")}.`
     );
   }
-  console.log(`Turning ${on ? "ON" : "OFF"} ${device.name}...`);
-  await device.toggle.set({ channel: 0, on });
-  console.log(`Meross Plug turned ${on ? "ON" : "OFF"}.`);
+
+  const key = chosen.name.toLowerCase();
+  if (!plugsByName.has(key)) {
+    attachErrorHandler(chosen, `device ${chosen.name}`);
+    console.log(
+      `Bound Meross plug "${chosen.name}" to ${deviceConfig.labelFor(device)}` +
+        (device ? ` (${device})` : "")
+    );
+    plugsByName.set(key, chosen);
+  }
+  return plugsByName.get(key);
+}
+
+async function setPlug(on, device) {
+  const plug = await plugFor(device);
+  if (!plug.toggle) {
+    throw new Error(`Meross device ${plug.name} does not support toggle commands.`);
+  }
+  console.log(`Turning ${on ? "ON" : "OFF"} ${plug.name} (${deviceConfig.labelFor(device)})...`);
+  await plug.toggle.set({ channel: 0, on });
+  console.log(`Meross plug ${plug.name} turned ${on ? "ON" : "OFF"}.`);
 }
 
 // Failures propagate on purpose. turnPlugOff() not taking effect means the device stays on
 // mains for the whole experiment, so the run must stop rather than record charging data.
-async function turnPlugOn() {
-  await setPlug(true);
+async function turnPlugOn(device = "") {
+  await setPlug(true, device);
 }
 
-async function turnPlugOff() {
-  await setPlug(false);
+async function turnPlugOff(device = "") {
+  await setPlug(false, device);
 }
 
 module.exports = {
   turnPlugOn,
-  turnPlugOff
+  turnPlugOff,
+  listPlugNames,
 };
