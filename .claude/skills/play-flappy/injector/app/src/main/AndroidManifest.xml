@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Self-instrumenting: run with
+         am instrument -w -e class pt.ulisboa.ciencias.gameinjector.GameInjectorTest#play_window \
+             pt.ulisboa.ciencias.gameinjector/androidx.test.runner.AndroidJUnitRunner -->
+    <instrumentation
+        android:name="androidx.test.runner.AndroidJUnitRunner"
+        android:targetPackage="pt.ulisboa.ciencias.gameinjector" />
+
+    <application android:label="GameInjector" android:allowBackup="false" />
+</manifest>

@@ -1,0 +1,11 @@
+{
+  "game": {
+    "package": "com.wellington.flappybird",
+    "activity": ".MainActivity"
+  },
+  "injector": {
+    "package": "pt.ulisboa.ciencias.gameinjector",
+    "version": "1"
+  },
+  "check_ms": 2000
+}

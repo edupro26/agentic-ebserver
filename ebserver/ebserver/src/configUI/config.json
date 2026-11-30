@@ -1,5 +1,5 @@
 {
-    "config":{
+    "config": {
         "app_name": "JAVA",
         "package_name": "pt.ulisboa.ciencias.userenergy",
         "suffix": "test",
@@ -8,82 +8,88 @@
     },
     "general_parameters": {
         "brightness": {
-            "zero": { "command": "zero" },            
-            "half": { "command": "half" },
-            "full": { "command": "full" }
+            "zero": {
+                "command": "zero"
+            },
+            "half": {
+                "command": "half"
+            },
+            "full": {
+                "command": "full"
+            }
         },
         "theme": {
-            "light": { "command": "light" },
-            "dark": { "command": "dark" }
+            "light": {
+                "command": "light"
+            },
+            "dark": {
+                "command": "dark"
+            }
         },
         "airplane": {
-            "on": { "command": "on" },
-            "off": { "command": "off" }
+            "on": {
+                "command": "on"
+            },
+            "off": {
+                "command": "off"
+            }
         },
         "saving": {
-            "on": { "command": "on" },
-            "off": { "command": "off" }
+            "on": {
+                "command": "on"
+            },
+            "off": {
+                "command": "off"
+            }
         },
         "refresh": {
-            "fps_30": { "command": "fps30" },
-            "fps_60": { "command": "fps60" },
-            "fps_120": { "command": "fps120" }
+            "fps_30": {
+                "command": "fps30"
+            },
+            "fps_60": {
+                "command": "fps60"
+            },
+            "fps_120": {
+                "command": "fps120"
+            }
         }
-        
     },
-
     "tests": [
-            {
-                "class_name": "FlashlightTest",
-                "short_form": "LIGHT",
-                "skip_general": [
-                    { "command": "brightness" },
-                    { "command": "refresh" },
-                    { "command": "airplane" },
-                    { "command": "saving" },
-                    { "command": "theme" }
-                ],
-                "functions": [
-                    {
-                    "name": "runtest",
+        {
+            "class_name": "FlappyTest",
+            "short_form": "FLAPPY",
+            "measure_package": "com.wellington.flappybird",
+            "skip_general": [
+                {
+                    "command": "refresh"
+                }
+            ],
+            "functions": [
+                {
+                    "name": "play_game",
                     "parameters": {
-                            "duration": { 
-                                "half_min": { "command": "s30" },
-                                "quart_min": { "command": "s15" },
-                                "minute": { "command": "s60" }
+                        "duration": {
+                            "quart_min": {
+                                "command": "s15"
                             },
-                            "flashpower": {
-                                "max": { "command": "max" },
-                                "half": { "command": "half" },
-                                "quarter": { "command": "quarter" },
-                                "min": { "command": "min" },
-                                "off": { "command": "off"}
-                                
+                            "half_min": {
+                                "command": "s30"
+                            },
+                            "minute": {
+                                "command": "s60"
+                            }
+                        },
+                        "refresh": {
+                            "fps_60": {
+                                "command": "fps60"
+                            },
+                            "fps_120": {
+                                "command": "fps120"
                             }
                         }
                     }
-                ]
-            },    
-            {
-                "class_name": "YouTubeTest",
-                "short_form": "YT",
-                "functions" : [
-                    {
-                        "name": "play_video",
-                        "parameters": {
-                             "duration": {
-                                "quart_min": { "command": "s15" },
-                                "half_min": { "command": "s30" },
-                                "minute": { "command": "s60" }
-                             },
-                             "resolution": {
-                                "highest": { "command": "highest" },
-                                "medium": { "command": "medium" },
-                                "low" : { "command": "low"}
-                             }
-                        }
-                    }
-                ]
-            }
+                }
+            ]
+        }
     ]
-} 
+}
